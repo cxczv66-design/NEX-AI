@@ -8,6 +8,9 @@ on:
       - master
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -80,8 +83,23 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
             echo "Generated stable debug.keystore (will be cached for future builds)"
           fi
+          if [ ! -f debug.keystore.base64 ]; then
+            base64 -w0 debug.keystore > debug.keystore.base64
+            echo "NEW_KEYSTORE_B64=true" >> "$GITHUB_ENV"
+          fi
           echo "=== Keystore SHA-1 & SHA-256 Fingerprints (Register in Firebase Console) ==="
           keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android | grep -E "Alias name:|Owner:|SHA1:|SHA256:"
+
+      - name: Save stable keystore to repository (one time only)
+        if: env.NEW_KEYSTORE_B64 == 'true' && github.event_name != 'pull_request'
+        continue-on-error: true
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add debug.keystore.base64
+          git commit -m "chore: persist stable debug keystore (keeps signing SHA-1 constant)"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
 
       - name: Configure optional environment secrets
         shell: bash
