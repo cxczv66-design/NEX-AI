@@ -28,11 +28,28 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Accept Android SDK licenses
+      - name: Install Android SDK 36.1 & accept licenses
         shell: bash
         run: |
-          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          ANDROID_SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER=""
+          for candidate in \
+            "$ANDROID_SDK/cmdline-tools/latest/bin/sdkmanager" \
+            "$ANDROID_SDK/cmdline-tools/bin/sdkmanager" \
+            "$ANDROID_SDK/tools/bin/sdkmanager"; do
+            if [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_SDK" -maxdepth 4 -name sdkmanager -type f -executable 2>/dev/null | head -n 1 || true)"
+          fi
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null || true
+            "$SDKMANAGER" --install "platforms;android-36.1" "build-tools;36.0.0"
+          else
+            echo "Warning: sdkmanager not found under $ANDROID_SDK"
           fi
 
       - name: Prepare debug keystore
@@ -47,8 +64,7 @@ jobs:
               -storepass android \
               -alias androiddebugkey \
               -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
+              -keyalg RSA -keysize 2048 \
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
             echo "Generated fallback debug.keystore"
@@ -70,11 +86,23 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run unit & Robolectric tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
-
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+        run: |
+          ./gradlew :app:assembleDebug \
+            --max-workers=2 \
+            --no-configuration-cache \
+            -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            -Dkotlin.compiler.execution.strategy=daemon \
+            --stacktrace
+
+      - name: Run unit & Robolectric tests
+        run: |
+          ./gradlew :app:testDebugUnitTest \
+            --max-workers=2 \
+            --no-configuration-cache \
+            -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            -Dkotlin.compiler.execution.strategy=daemon \
+            --stacktrace
 
       - name: Build Signed Release APK & AAB (if signing secrets configured)
         id: release_build
@@ -87,7 +115,12 @@ jobs:
           if [ -n "${RELEASE_KEYSTORE_BASE64:-}" ] && [ -n "${STORE_PASSWORD:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
             export KEYSTORE_PATH="${GITHUB_WORKSPACE}/my-upload-key.jks"
             printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
-            ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon --stacktrace
+            ./gradlew :app:assembleRelease :app:bundleRelease \
+              --max-workers=2 \
+              --no-configuration-cache \
+              -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+              -Dkotlin.compiler.execution.strategy=daemon \
+              --stacktrace
             echo "built=true" >> "$GITHUB_OUTPUT"
           else
             echo "Skipping signed release build (RELEASE_KEYSTORE_BASE64 / STORE_PASSWORD / KEY_PASSWORD secrets not set)."
@@ -95,11 +128,12 @@ jobs:
           fi
 
       - name: Upload Debug APK
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: nex-ai-debug-apk
           path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
+          if-no-files-found: warn
 
       - name: Upload Release APK & AAB
         if: steps.release_build.outputs.built == 'true'
