@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -18,7 +19,9 @@ interface NexAiDao {
     @Query("SELECT * FROM conversations WHERE id = :id LIMIT 1")
     suspend fun getConversation(id: String): ConversationEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    // @Upsert updates the existing row in place. The previous REPLACE strategy deleted the parent row,
+    // and ON DELETE CASCADE then wiped every message of the conversation right after each reply.
+    @Upsert
     suspend fun upsertConversation(conversation: ConversationEntity)
 
     @Query("UPDATE conversations SET title = :title, updatedAt = :updatedAt WHERE id = :id")
