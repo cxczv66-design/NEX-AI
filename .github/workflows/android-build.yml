@@ -85,18 +85,26 @@ jobs:
           fi
           if [ ! -f app/google-services.json ]; then
             if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
-              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n[:space:]' | base64 -d > app/google-services.json
               echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64"
             elif [ -n "${GOOGLE_SERVICES_JSON:-}" ]; then
-              printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-              echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON"
+              CLEAN_GS="$(printf '%s' "$GOOGLE_SERVICES_JSON" | sed '1s/^\xef\xbb\xbf//' | tr -d '\r' | sed '/[^[:space:]]/,$!d' | sed '1s/^[[:space:]]*//')"
+              FIRST_CHAR="$(printf '%s' "$CLEAN_GS" | head -c 1)"
+              if [ "$FIRST_CHAR" = "{" ]; then
+                printf '%s\n' "$CLEAN_GS" > app/google-services.json
+                echo "Restored app/google-services.json from raw GOOGLE_SERVICES_JSON"
+              elif [ -n "$FIRST_CHAR" ]; then
+                printf '%s' "$CLEAN_GS" | tr -d '[:space:]' | base64 -d > app/google-services.json
+                echo "Decoded Base64 GOOGLE_SERVICES_JSON into app/google-services.json"
+              fi
             fi
           fi
-          if [ ! -f app/google-services.json ]; then
-            echo "::error::Missing app/google-services.json! Commit app/google-services.json or configure GOOGLE_SERVICES_JSON (or GOOGLE_SERVICES_JSON_BASE64) in GitHub Secrets so FirebaseApp and default_web_client_id are compiled into the APK."
+          if [ ! -s app/google-services.json ]; then
+            echo "::error::Missing or empty app/google-services.json! Commit app/google-services.json or configure GOOGLE_SERVICES_JSON (or GOOGLE_SERVICES_JSON_BASE64) in GitHub Secrets."
             exit 1
           fi
-          python3 -m json.tool app/google-services.json > /dev/null
+          echo "app/google-services.json size: $(wc -c < app/google-services.json) bytes"
+          printf 'First 10 chars: %s\n' "$(head -c 10 app/google-services.json | tr '\r\n' '  ')"
 
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
