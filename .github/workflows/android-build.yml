@@ -32,6 +32,8 @@ jobs:
         shell: bash
         run: |
           ANDROID_SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$ANDROID_SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK" >> "$GITHUB_ENV"
           SDKMANAGER=""
           for candidate in \
             "$ANDROID_SDK/cmdline-tools/latest/bin/sdkmanager" \
@@ -87,22 +89,26 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build Debug APK
+        shell: bash
         run: |
+          set -o pipefail
           ./gradlew :app:assembleDebug \
             --max-workers=2 \
             --no-configuration-cache \
-            -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
-            -Dkotlin.compiler.execution.strategy=daemon \
-            --stacktrace
+            --console=plain \
+            -Dorg.gradle.jvmargs="-Xmx2048m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            -Pkotlin.compiler.execution.strategy=daemon 2>&1 | tee gradle-assemble.log
 
       - name: Run unit & Robolectric tests
+        shell: bash
         run: |
+          set -o pipefail
           ./gradlew :app:testDebugUnitTest \
             --max-workers=2 \
             --no-configuration-cache \
-            -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
-            -Dkotlin.compiler.execution.strategy=daemon \
-            --stacktrace
+            --console=plain \
+            -Dorg.gradle.jvmargs="-Xmx2048m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            -Pkotlin.compiler.execution.strategy=daemon 2>&1 | tee gradle-test.log
 
       - name: Build Signed Release APK & AAB (if signing secrets configured)
         id: release_build
@@ -118,9 +124,9 @@ jobs:
             ./gradlew :app:assembleRelease :app:bundleRelease \
               --max-workers=2 \
               --no-configuration-cache \
-              -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
-              -Dkotlin.compiler.execution.strategy=daemon \
-              --stacktrace
+              --console=plain \
+              -Dorg.gradle.jvmargs="-Xmx2048m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+              -Pkotlin.compiler.execution.strategy=daemon
             echo "built=true" >> "$GITHUB_OUTPUT"
           else
             echo "Skipping signed release build (RELEASE_KEYSTORE_BASE64 / STORE_PASSWORD / KEY_PASSWORD secrets not set)."
@@ -133,7 +139,7 @@ jobs:
         with:
           name: nex-ai-debug-apk
           path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: warn
+          if-no-files-found: ignore
 
       - name: Upload Release APK & AAB
         if: steps.release_build.outputs.built == 'true'
@@ -151,4 +157,12 @@ jobs:
         with:
           name: unit-test-reports
           path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+
+      - name: Upload Gradle Failure Logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-logs
+          path: gradle-*.log
           if-no-files-found: ignore
