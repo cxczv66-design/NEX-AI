@@ -273,11 +273,17 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
         _activeModelId.value = prefs.defaultModelId
     }
 
-    fun openConversation(conversationId: String) {
-        activeChatStreamJob?.cancel()
+    fun openConversation(conversationId: String) = openConversation(conversationId, cancelActiveStream = true)
+
+    private fun openConversation(conversationId: String, cancelActiveStream: Boolean) {
+        // sendChatMessage() calls this from inside its own coroutine when it creates a new chat.
+        // Cancelling activeChatStreamJob there would cancel the sender itself (message lost, no reply).
+        if (cancelActiveStream) {
+            activeChatStreamJob?.cancel()
+            _streamingMessage.value = null
+            _isSending.value = false
+        }
         _activeConversationId.value = conversationId
-        _streamingMessage.value = null
-        _isSending.value = false
         messageObserverJob?.cancel()
         messageObserverJob = viewModelScope.launch {
             val conv = repository.getConversation(conversationId)
@@ -363,7 +369,7 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
                     modelId = modelId,
                     toolId = toolId
                 )
-                openConversation(newId)
+                openConversation(newId, cancelActiveStream = false)
                 _isSending.value = true
                 _streamingMessage.value = ""
             }
