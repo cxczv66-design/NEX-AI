@@ -92,6 +92,10 @@ jobs:
               echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON"
             fi
           fi
+          if [ ! -f app/google-services.json ]; then
+            echo "::error::Missing app/google-services.json! Commit app/google-services.json or configure GOOGLE_SERVICES_JSON (or GOOGLE_SERVICES_JSON_BASE64) in GitHub Secrets so FirebaseApp and default_web_client_id are compiled into the APK."
+            exit 1
+          fi
 
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew

@@ -6,7 +6,9 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
+import com.google.firebase.FirebaseApp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,6 +27,12 @@ class ExampleRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
         assertEquals("Nex AI", appName)
+
+        // Verify FirebaseApp and Google Sign-In web client ID are initialized from google-services.json
+        assertTrue("Expected FirebaseApp to be initialized", FirebaseApp.getApps(context).isNotEmpty())
+        val webClientIdRes = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+        assertTrue("Expected default_web_client_id resource to exist", webClientIdRes != 0)
+        assertTrue(context.getString(webClientIdRes).isNotBlank())
 
         // Onboarding screen renders Google Sign-In, Continue, and Skip
         composeRule.onNodeWithTag("onboarding_google_signin_btn").assertIsDisplayed()

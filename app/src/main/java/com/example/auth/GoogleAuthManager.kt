@@ -9,6 +9,8 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -133,6 +135,12 @@ object GoogleAuthManager {
             } catch (e: GetCredentialCancellationException) {
                 Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
                 onAuthCancelled()
+            } catch (e: NoCredentialException) {
+                Log.w("Auth", "No Google credentials available on device", e)
+                onAuthError("No Google account found on this device. Please add a Google account in Settings and try again.")
+            } catch (e: GetCredentialUnsupportedException) {
+                Log.e("Auth", "Credential Manager unsupported on this device", e)
+                onAuthError("Google Sign-In requires updated Google Play Services on this device.")
             } catch (e: Exception) {
                 Log.e("Auth", "Google Sign-In failed", e)
                 onAuthError(e.localizedMessage ?: "Google Sign-In failed. Please try again.")
