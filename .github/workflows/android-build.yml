@@ -85,7 +85,7 @@ jobs:
           fi
           if [ ! -f app/google-services.json ]; then
             if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
-              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
               echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64"
             elif [ -n "${GOOGLE_SERVICES_JSON:-}" ]; then
               printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
@@ -96,6 +96,7 @@ jobs:
             echo "::error::Missing app/google-services.json! Commit app/google-services.json or configure GOOGLE_SERVICES_JSON (or GOOGLE_SERVICES_JSON_BASE64) in GitHub Secrets so FirebaseApp and default_web_client_id are compiled into the APK."
             exit 1
           fi
+          python3 -m json.tool app/google-services.json > /dev/null
 
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
