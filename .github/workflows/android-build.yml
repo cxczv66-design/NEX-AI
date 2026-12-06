@@ -54,13 +54,22 @@ jobs:
             echo "Warning: sdkmanager not found under $ANDROID_SDK"
           fi
 
+      - name: Restore cached debug keystore (fallback when debug.keystore.base64 is absent)
+        if: hashFiles('debug.keystore.base64') == ''
+        uses: actions/cache@v4
+        with:
+          path: debug.keystore
+          key: stable-debug-keystore-${{ runner.os }}-v1
+
       - name: Prepare debug keystore
         shell: bash
         run: |
           if [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
-            echo "Restored debug.keystore from debug.keystore.base64"
-          elif [ ! -f debug.keystore ]; then
+            echo "Restored stable debug.keystore from debug.keystore.base64"
+          elif [ -f debug.keystore ]; then
+            echo "Restored stable debug.keystore from GitHub Actions cache"
+          else
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -69,8 +78,10 @@ jobs:
               -keyalg RSA -keysize 2048 \
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
-            echo "Generated fallback debug.keystore"
+            echo "Generated stable debug.keystore (will be cached for future builds)"
           fi
+          echo "=== Keystore SHA-1 & SHA-256 Fingerprints (Register in Firebase Console) ==="
+          keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android | grep -E "Alias name:|Owner:|SHA1:|SHA256:"
 
       - name: Configure optional environment secrets
         shell: bash
@@ -123,6 +134,26 @@ jobs:
             -Dorg.gradle.jvmargs="-Xmx2048m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
             -Pkotlin.compiler.execution.strategy=daemon 2>&1 | tee gradle-assemble.log
 
+      - name: Print Debug APK SHA-1 and SHA-256 fingerprints
+        shell: bash
+        run: |
+          APK_PATH="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1 || true)"
+          if [ -z "$APK_PATH" ]; then
+            echo "::error::No Debug APK found under app/build/outputs/apk/debug"
+            exit 1
+          fi
+          echo "=== Signed Debug APK Fingerprints ($APK_PATH) ==="
+          APKSIGNER="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK_PATH"
+          else
+            keytool -printcert -jarfile "$APK_PATH" || true
+          fi
+          if [ -f debug.keystore ]; then
+            echo "=== debug.keystore Fingerprints (Firebase Console format) ==="
+            keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android | grep -E "Owner:|SHA1:|SHA256:" || true
+          fi
+
       - name: Run unit & Robolectric tests
         shell: bash
         run: |
@@ -155,6 +186,21 @@ jobs:
           else
             echo "Skipping signed release build (RELEASE_KEYSTORE_BASE64 / STORE_PASSWORD / KEY_PASSWORD secrets not set)."
             echo "built=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Print Release APK SHA-1 and SHA-256 fingerprints
+        if: steps.release_build.outputs.built == 'true'
+        shell: bash
+        run: |
+          RELEASE_APK="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1 || true)"
+          if [ -n "$RELEASE_APK" ]; then
+            echo "=== Signed Release APK Fingerprints ($RELEASE_APK) ==="
+            APKSIGNER="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1 || true)"
+            if [ -n "$APKSIGNER" ]; then
+              "$APKSIGNER" verify --print-certs "$RELEASE_APK"
+            else
+              keytool -printcert -jarfile "$RELEASE_APK" || true
+            fi
           fi
 
       - name: Upload Debug APK

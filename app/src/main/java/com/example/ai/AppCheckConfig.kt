@@ -37,24 +37,49 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         }
 
         if (BuildConfig.DEBUG) {
+            val persistenceKey = firebaseApp.persistenceKey
+            val prefs = appContext.getSharedPreferences(
+                "$DEBUG_STORE_PREFIX$persistenceKey",
+                Context.MODE_PRIVATE
+            )
             if (!debugToken.isNullOrEmpty()) {
-                val persistenceKey = firebaseApp.persistenceKey
-                val prefs = appContext.getSharedPreferences(
-                    "$DEBUG_STORE_PREFIX$persistenceKey",
-                    Context.MODE_PRIVATE
-                )
                 // Synchronous commit() ensures the debug secret is persisted before DebugAppCheckProviderFactory reads it.
                 prefs.edit()
                     .putString(DEBUG_SECRET_KEY, debugToken)
                     .commit()
-                Log.d(TAG, "App Check debug secret configured successfully.")
+                Log.d(TAG, "App Check debug secret configured from Intent extra.")
             }
 
-            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+            val appCheck = FirebaseAppCheck.getInstance()
+            appCheck.installAppCheckProviderFactory(
                 DebugAppCheckProviderFactory.getInstance()
             )
             appCheckConfigured = true
-            Log.d(TAG, "DebugAppCheckProviderFactory installed.")
+
+            val currentSecret = prefs.getString(DEBUG_SECRET_KEY, null)
+            if (!currentSecret.isNullOrBlank()) {
+                Log.i(TAG, "Firebase App Check Debug Token (register in Firebase Console): $currentSecret")
+            } else {
+                Log.i(
+                    TAG,
+                    "DebugAppCheckProviderFactory installed. Check Logcat for 'DebugAppCheckProvider' " +
+                        "to copy the generated Debug Token into Firebase Console -> App Check."
+                )
+            }
+            appCheck.getAppCheckToken(false)
+                .addOnSuccessListener {
+                    val resolvedSecret = prefs.getString(DEBUG_SECRET_KEY, null)
+                    if (!resolvedSecret.isNullOrBlank()) {
+                        Log.i(TAG, "Active App Check Debug Token: $resolvedSecret")
+                    }
+                }
+                .addOnFailureListener { error ->
+                    val resolvedSecret = prefs.getString(DEBUG_SECRET_KEY, null)
+                    if (!resolvedSecret.isNullOrBlank()) {
+                        Log.i(TAG, "Register this App Check Debug Token in Firebase Console: $resolvedSecret")
+                    }
+                    Log.w(TAG, "App Check debug token validation failed: ${error.message}")
+                }
         } else {
             val resId = appContext.resources.getIdentifier(
                 RECAPTCHA_SITE_KEY_RES,

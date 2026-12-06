@@ -84,6 +84,7 @@ fun ProfileSettingsScreen(
     preferences: UserPreferences,
     currentUser: FirebaseUser?,
     isAuthLoading: Boolean,
+    authError: String?,
     savedResponses: List<SavedResponseEntity>,
     onUpdateProfile: (String, String) -> Unit,
     onGoogleSignInClick: () -> Unit,
@@ -222,6 +223,22 @@ fun ProfileSettingsScreen(
                                         text = if (isAuthLoading) strings.signingIn else strings.signInWithGoogle,
                                         style = MaterialTheme.typography.labelLarge,
                                         color = Color(0xFF111827)
+                                    )
+                                }
+                            }
+                            if (!authError.isNullOrBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0x66441515),
+                                    border = BorderStroke(1.dp, NexError.copy(alpha = 0.55f))
+                                ) {
+                                    Text(
+                                        text = authError,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFFFFD4D4),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp)
                                     )
                                 }
                             }

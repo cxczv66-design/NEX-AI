@@ -430,6 +430,7 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
                                     preferences = preferences,
                                     currentUser = currentUser,
                                     isAuthLoading = isAuthLoading,
+                                    authError = authError,
                                     savedResponses = savedResponses,
                                     onUpdateProfile = { name, email -> viewModel.updateProfile(name, email) },
                                     onGoogleSignInClick = { triggerGoogleSignIn(advanceToDashboard = false) },

@@ -2,7 +2,6 @@ package com.example
 
 import android.app.Application
 import android.util.Log
-import com.example.ai.configureAppCheck
 import com.google.firebase.FirebaseApp
 
 class NexAiApplication : Application() {
@@ -29,10 +28,11 @@ class NexAiApplication : Application() {
             return
         }
 
-        configureAppCheck(this, null)
-
-        val webClientResId = resources.getIdentifier("default_web_client_id", "string", packageName)
-        if (webClientResId == 0 || getString(webClientResId).isBlank()) {
+        // App Check (DebugAppCheckProviderFactory in debug / RecaptchaAppCheckProviderFactory in release)
+        // is installed in MainActivity.onCreate() via configureAppCheck(this, intent) before UI/ViewModels
+        // so launch Intent extras (FIREBASE_APPCHECK_DEBUG_TOKEN) are persisted synchronously first.
+        val webClientId = runCatching { getString(R.string.default_web_client_id) }.getOrNull()
+        if (webClientId.isNullOrBlank()) {
             Log.w(
                 TAG,
                 "R.string.default_web_client_id is missing. Ensure a Web (client_type 3) OAuth client " +
