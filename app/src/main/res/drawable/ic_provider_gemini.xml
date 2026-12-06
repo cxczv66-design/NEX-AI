@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Google Gemini 4-point curved sparkle -->
+    <path android:pathData="M12,2C12,7.52 7.52,12 2,12C7.52,12 12,16.48 12,22C12,16.48 16.48,12 22,12C16.48,12 12,7.52 12,2Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="21"
+                android:endY="21"
+                android:startX="3"
+                android:startY="3"
+                android:type="linear">
+                <item android:color="#FF4796E3" android:offset="0.0" />
+                <item android:color="#FF9177C7" android:offset="0.55" />
+                <item android:color="#FFCA6673" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

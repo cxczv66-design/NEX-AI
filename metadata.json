@@ -1,0 +1,6 @@
+{
+  "name": "Nex AI",
+  "description": "Multi-provider AI platform with dark glassmorphism UI, chat, tools, and model arena",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

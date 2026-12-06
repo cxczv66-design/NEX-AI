@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Groq hexagon G mark -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,2.5 L20.2,7.25 V16.75 L12,21.5 L3.8,16.75 V7.25 Z M12,5.3 L6.4,8.5 V15.5 L12,18.7 L17.6,15.5 V11.4 H12.2 V13.7 H15.1 V14.2 L12,16.0 L8.9,14.2 V9.8 L12,8.0 L15.2,9.8 L16.9,7.9 Z" />
+</vector>

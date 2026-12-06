@@ -1,0 +1,103 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated Nex AI user profile and synced preferences",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name"
+        },
+        "email": {
+          "type": "string",
+          "description": "User email address"
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Optional Google profile photo URL"
+        },
+        "languageCode": {
+          "type": "string",
+          "enum": ["en", "ar"],
+          "description": "Preferred UI language code"
+        },
+        "defaultProviderId": {
+          "type": "string",
+          "description": "Default AI provider identifier"
+        },
+        "defaultModelId": {
+          "type": "string",
+          "description": "Default AI model identifier"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp written via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": ["userId", "displayName", "languageCode", "defaultProviderId", "defaultModelId", "createdAt", "updatedAt"]
+    },
+    "SavedBookmark": {
+      "title": "SavedBookmark",
+      "description": "Bookmarked AI response synced to the signed-in user's account",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID"
+        },
+        "title": {
+          "type": "string",
+          "description": "Bookmark title"
+        },
+        "content": {
+          "type": "string",
+          "description": "Markdown content of the saved AI response"
+        },
+        "providerId": {
+          "type": "string",
+          "description": "Provider that generated the response"
+        },
+        "modelId": {
+          "type": "string",
+          "description": "Model that generated the response"
+        },
+        "category": {
+          "type": "string",
+          "description": "Category or AI tool origin"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp written via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": ["userId", "title", "content", "providerId", "modelId", "category", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and preferences scoped by Firebase Auth UID"
+    },
+    "/users/{userId}/saved_responses/{responseId}": {
+      "schema": { "$ref": "#/entities/SavedBookmark" },
+      "description": "User-scoped bookmarked AI responses"
+    }
+  }
+}
