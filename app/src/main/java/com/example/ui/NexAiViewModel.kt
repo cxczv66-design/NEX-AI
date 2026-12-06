@@ -166,7 +166,7 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
     fun updateProfile(name: String, email: String, photoUrl: String? = null) {
         viewModelScope.launch {
             repository.prefsRepo.updateProfile(name, email, photoUrl)
-            val user = Firebase.auth.currentUser
+            val user = runCatching { Firebase.auth.currentUser }.getOrNull()
             if (user != null) {
                 val prefs = preferences.value
                 repository.cloudSync.syncSignedInProfile(
@@ -542,14 +542,14 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
 
     fun bookmarkResponse(title: String, content: String, providerId: String, modelId: String, category: String) {
         viewModelScope.launch {
-            val signedIn = Firebase.auth.currentUser != null
+            val signedIn = runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
             repository.saveResponseBookmark(title, content, providerId, modelId, category, syncToCloud = signedIn)
         }
     }
 
     fun deleteBookmark(id: String) {
         viewModelScope.launch {
-            val signedIn = Firebase.auth.currentUser != null
+            val signedIn = runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
             repository.deleteSavedResponse(id, syncToCloud = signedIn)
         }
     }
