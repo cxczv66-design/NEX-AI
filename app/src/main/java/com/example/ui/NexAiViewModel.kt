@@ -797,6 +797,11 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
             A short helpful tip.
             :::
             (also :::note for side information and :::warning for risks or mistakes to avoid.)
+            :::image
+            query: specific English search terms for a real photo or diagram, for example: Eiffel Tower Paris
+            caption: short caption in the user's language
+            :::
+            (image: a real picture fetched from Wikimedia Commons. Use it only when seeing it genuinely helps: places, landmarks, animals, plants, historical events or figures, natural phenomena, objects, anatomy. At most two per reply, placed where they fit in the narrative like an illustrated article. Never for code, advice, opinions, small talk or abstract ideas. The query must name something concrete that can be photographed, with no vague words such as concept or AI.)
             :::followups
             A specific question the user would likely ask next
             Another specific next question
