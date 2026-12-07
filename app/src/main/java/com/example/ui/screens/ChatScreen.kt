@@ -173,6 +173,7 @@ fun ChatScreen(
     onSwitchVersion: (String, Int) -> Unit = { _, _ -> },
     onTransformResponse: (MessageEntity, ResponseTransformMode) -> Unit = { _, _ -> },
     onSelectFollowUp: (String) -> Unit = {},
+    onQuickReply: (String) -> Unit = {}, // <--- تم إضافة المعامل هنا لحل مشكلة الـ Build
     streamingReasoning: String = "",
     isDeepThinking: Boolean = false,
     isTemporaryChat: Boolean = false,
@@ -503,7 +504,7 @@ fun ChatScreen(
                             ) {
                                 starters.forEach { starter ->
                                     GlassCard(
-                                        onClick = { onComposerTextChange(starter) },
+                                        onClick = { onQuickReply(starter) }, // <--- تم التعديل للإرسال المباشر
                                         shape = RoundedCornerShape(16.dp),
                                         fillColor = if (nexColors.isDark) Color(0x4D2A190E) else Color(0xD9FFFFFF),
                                         borderColor = NexWarmGold.copy(alpha = 0.34f)
@@ -695,7 +696,7 @@ fun ChatScreen(
                                 )
                                 suggestedFollowUps.forEachIndexed { idx, suggestion ->
                                     GlassCard(
-                                        onClick = { onSelectFollowUp(suggestion) },
+                                        onClick = { onQuickReply(suggestion) }, // <--- تم التعديل للإرسال المباشر
                                         shape = RoundedCornerShape(14.dp),
                                         fillColor = if (nexColors.isDark) Color(0x4D2A190E) else Color(0xE6FFFFFF),
                                         borderColor = NexWarmGold.copy(alpha = 0.36f),
