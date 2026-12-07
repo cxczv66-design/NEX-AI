@@ -71,6 +71,7 @@ fun ToolsHubScreen(
     onOpenTool: (AiToolType) -> Unit,
     onOpenModelArena: () -> Unit,
     onOpenProviders: () -> Unit,
+    onOpenLiveVoice: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -230,6 +231,52 @@ fun ToolsHubScreen(
                             )
                         }
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = NexWarmGold)
+                    }
+                }
+            }
+
+            // Featured: Interactive Live Voice Studio
+            item {
+                GlassCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tools_live_voice_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    fillColor = Color(0x991E160F),
+                    borderColor = NexWarmGold.copy(alpha = 0.65f),
+                    onClick = onOpenLiveVoice
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(colors = listOf(NexWarmGold, NexEmberOrange))
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color.White)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = strings.liveVoiceTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White
+                            )
+                            Text(
+                                text = strings.liveVoiceSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.78f)
+                            )
+                        }
+                        Icon(Icons.Rounded.NorthEast, contentDescription = null, tint = NexWarmGold)
                     }
                 }
             }

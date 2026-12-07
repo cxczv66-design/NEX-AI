@@ -211,13 +211,28 @@ data class AiRequestConfig(
     val modelId: String,
     val systemPrompt: String? = null,
     val temperature: Float = 0.7f,
-    val maxTokens: Int = 2048,
-    val stream: Boolean = true
+    val maxTokens: Int = 4096,
+    val stream: Boolean = true,
+    val deepThinking: Boolean = false,
+    val webSearch: Boolean = false
 )
 
 sealed interface AiStreamEvent {
-    data class Delta(val text: String) : AiStreamEvent
-    data class Complete(val fullText: String, val modelUsed: String) : AiStreamEvent
+    data class SearchingWeb(val query: String = "") : AiStreamEvent
+    data class Delta(
+        val text: String,
+        val reasoningText: String = "",
+        val citations: List<WebCitation> = emptyList(),
+        val searchSuggestionsHtml: String = ""
+    ) : AiStreamEvent
+    data class Complete(
+        val fullText: String,
+        val modelUsed: String,
+        val reachedTokenLimit: Boolean = false,
+        val reasoningText: String = "",
+        val citations: List<WebCitation> = emptyList(),
+        val searchSuggestionsHtml: String = ""
+    ) : AiStreamEvent
     data class Error(val message: String, val isAuthError: Boolean = false, val isRateLimit: Boolean = false) : AiStreamEvent
 }
 

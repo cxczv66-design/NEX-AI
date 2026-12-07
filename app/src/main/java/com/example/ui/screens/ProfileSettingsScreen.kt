@@ -21,7 +21,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Download
@@ -30,6 +32,8 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -65,6 +69,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.VerifiedUser
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.ai.UserMemoryCodec
 import com.example.data.local.SavedResponseEntity
 import com.example.data.prefs.UserPreferences
 import com.example.ui.components.DashboardAmbientBackground
@@ -97,6 +102,10 @@ fun ProfileSettingsScreen(
     onDeleteBookmark: (String) -> Unit,
     onExportJson: suspend () -> String,
     onClearHistory: () -> Unit,
+    onSetCustomInstructions: (String) -> Unit = {},
+    onAddMemoryFact: (String) -> Unit = {},
+    onRemoveMemoryFact: (String) -> Unit = {},
+    onClearMemories: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -106,9 +115,16 @@ fun ProfileSettingsScreen(
 
     var showEditProfile by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var showInstructionsDialog by remember { mutableStateOf(false) }
+    var showAddMemoryDialog by remember { mutableStateOf(false) }
     var editName by remember(preferences.userName) { mutableStateOf(preferences.userName) }
     var editEmail by remember(preferences.userEmail) { mutableStateOf(preferences.userEmail) }
+    var instructionsDraft by remember(preferences.customInstructions) { mutableStateOf(preferences.customInstructions) }
+    var newMemoryDraft by remember { mutableStateOf("") }
     var temperature by remember(preferences.temperature) { mutableStateOf(preferences.temperature) }
+    val memoryItems = remember(preferences.memoryItemsJson) {
+        UserMemoryCodec.decode(preferences.memoryItemsJson).reversed()
+    }
 
     DashboardAmbientBackground(modifier = modifier) {
         LazyColumn(
@@ -394,6 +410,136 @@ fun ProfileSettingsScreen(
                 }
             }
 
+            // Custom Instructions & Cross-Chat Memory Card
+            item {
+                GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Rounded.Tune, contentDescription = null, tint = NexWarmGold, modifier = Modifier.size(18.dp))
+                                Text(strings.customInstructionsTitle, style = MaterialTheme.typography.titleMedium, color = nexColors.textPrimary)
+                            }
+                            TextButton(
+                                onClick = {
+                                    instructionsDraft = preferences.customInstructions
+                                    showInstructionsDialog = true
+                                },
+                                modifier = Modifier.testTag("edit_custom_instructions_btn")
+                            ) {
+                                Icon(Icons.Rounded.Edit, contentDescription = null, tint = NexWarmGold, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(strings.editMessage, color = NexWarmGold, fontSize = 12.sp)
+                            }
+                        }
+                        Text(
+                            text = preferences.customInstructions.ifBlank { strings.customInstructionsHint },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (preferences.customInstructions.isBlank()) nexColors.textMuted else nexColors.textSecondary,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        Spacer(Modifier.height(2.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.Psychology, contentDescription = null, tint = NexWarmGold, modifier = Modifier.size(18.dp))
+                                Column {
+                                    Text(
+                                        text = "${strings.savedMemoriesTitle} (${memoryItems.size})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = nexColors.textPrimary
+                                    )
+                                    Text(
+                                        text = strings.savedMemoriesSubtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = nexColors.textSecondary,
+                                        maxLines = 2
+                                    )
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = {
+                                        newMemoryDraft = ""
+                                        showAddMemoryDialog = true
+                                    },
+                                    modifier = Modifier.testTag("add_memory_btn")
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, tint = NexWarmGold, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(2.dp))
+                                    Text(strings.addMemoryLabel, color = NexWarmGold, fontSize = 12.sp)
+                                }
+                                if (memoryItems.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = onClearMemories,
+                                        modifier = Modifier.testTag("clear_memories_btn")
+                                    ) {
+                                        Text(strings.clearMemoriesLabel, color = NexError, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (memoryItems.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                memoryItems.take(8).forEach { mem ->
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (nexColors.isDark) Color(0x28FFFFFF) else Color(0x12000000),
+                                        border = BorderStroke(0.8.dp, nexColors.glassBorderSubtle)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 12.dp, top = 7.dp, bottom = 7.dp, end = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = mem.fact,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = nexColors.textPrimary,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            IconButton(
+                                                onClick = { onRemoveMemoryFact(mem.id) },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = strings.delete,
+                                                    tint = nexColors.textMuted,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Data Export & Clear History
             item {
                 Row(
@@ -538,6 +684,77 @@ fun ProfileSettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearConfirm = false }) { Text(strings.back, color = Color.White) }
+            }
+        )
+    }
+
+    if (showInstructionsDialog) {
+        AlertDialog(
+            onDismissRequest = { showInstructionsDialog = false },
+            containerColor = Color(0xFF181412),
+            titleContentColor = Color.White,
+            title = { Text(strings.customInstructionsTitle) },
+            text = {
+                OutlinedTextField(
+                    value = instructionsDraft,
+                    onValueChange = { instructionsDraft = it },
+                    placeholder = { Text(strings.customInstructionsHint) },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_instructions_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSetCustomInstructions(instructionsDraft)
+                        showInstructionsDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = NexEmberOrange)
+                ) {
+                    Text(strings.saveKey)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showInstructionsDialog = false }) { Text(strings.cancelAction, color = Color.White) }
+            }
+        )
+    }
+
+    if (showAddMemoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddMemoryDialog = false },
+            containerColor = Color(0xFF181412),
+            titleContentColor = Color.White,
+            title = { Text(strings.addMemoryLabel) },
+            text = {
+                OutlinedTextField(
+                    value = newMemoryDraft,
+                    onValueChange = { newMemoryDraft = it },
+                    placeholder = { Text(strings.savedMemoriesSubtitle) },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("add_memory_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = newMemoryDraft.isNotBlank(),
+                    onClick = {
+                        onAddMemoryFact(newMemoryDraft)
+                        showAddMemoryDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = NexEmberOrange)
+                ) {
+                    Text(strings.saveKey)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddMemoryDialog = false }) { Text(strings.cancelAction, color = Color.White) }
             }
         )
     }

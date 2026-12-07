@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.ai.AiProviderId
+import com.example.ai.UserMemoryCodec
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -26,12 +27,16 @@ data class UserPreferences(
     val defaultProviderId: String = AiProviderId.GEMINI.id,
     val defaultModelId: String = "gemini-4-hydrogen",
     val temperature: Float = 0.7f,
-    val maxTokens: Int = 2048,
+    val maxTokens: Int = 4096,
     val streamResponses: Boolean = true,
     val saveConversationHistory: Boolean = true,
     val memoryEnabled: Boolean = true,
     val notificationsEnabled: Boolean = true,
-    val favoriteAssistants: Set<String> = setOf("translator", "space_designer", "coding")
+    val favoriteAssistants: Set<String> = setOf("translator", "space_designer", "coding"),
+    val customInstructions: String = "",
+    val memoryItemsJson: String = "",
+    val deepThinkingEnabled: Boolean = false,
+    val webSearchEnabled: Boolean = false
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -52,6 +57,10 @@ class UserPreferencesRepository(private val context: Context) {
         val MEMORY_ENABLED = booleanPreferencesKey("memory_enabled")
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
         val FAVORITE_ASSISTANTS = stringSetPreferencesKey("favorite_assistants")
+        val CUSTOM_INSTRUCTIONS = stringPreferencesKey("custom_instructions")
+        val MEMORY_ITEMS_JSON = stringPreferencesKey("memory_items_json")
+        val DEEP_THINKING_ENABLED = booleanPreferencesKey("deep_thinking_enabled")
+        val WEB_SEARCH_ENABLED = booleanPreferencesKey("web_search_enabled")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.nexAiDataStore.data.map { prefs ->
@@ -65,13 +74,17 @@ class UserPreferencesRepository(private val context: Context) {
             defaultProviderId = prefs[Keys.DEFAULT_PROVIDER_ID] ?: AiProviderId.GEMINI.id,
             defaultModelId = prefs[Keys.DEFAULT_MODEL_ID] ?: "gemini-4-hydrogen",
             temperature = prefs[Keys.TEMPERATURE] ?: 0.7f,
-            maxTokens = prefs[Keys.MAX_TOKENS] ?: 2048,
+            maxTokens = prefs[Keys.MAX_TOKENS] ?: 4096,
             streamResponses = prefs[Keys.STREAM_RESPONSES] ?: true,
             saveConversationHistory = prefs[Keys.SAVE_HISTORY] ?: true,
             memoryEnabled = prefs[Keys.MEMORY_ENABLED] ?: true,
             notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
             favoriteAssistants = prefs[Keys.FAVORITE_ASSISTANTS]
-                ?: setOf("translator", "space_designer", "coding")
+                ?: setOf("translator", "space_designer", "coding"),
+            customInstructions = prefs[Keys.CUSTOM_INSTRUCTIONS] ?: "",
+            memoryItemsJson = prefs[Keys.MEMORY_ITEMS_JSON] ?: "",
+            deepThinkingEnabled = prefs[Keys.DEEP_THINKING_ENABLED] ?: false,
+            webSearchEnabled = prefs[Keys.WEB_SEARCH_ENABLED] ?: false
         )
     }
 
@@ -124,5 +137,44 @@ class UserPreferencesRepository(private val context: Context) {
             if (!current.add(toolId)) current.remove(toolId)
             prefs[Keys.FAVORITE_ASSISTANTS] = current
         }
+    }
+
+    suspend fun setDeepThinkingEnabled(enabled: Boolean) {
+        context.nexAiDataStore.edit { it[Keys.DEEP_THINKING_ENABLED] = enabled }
+    }
+
+    suspend fun setWebSearchEnabled(enabled: Boolean) {
+        context.nexAiDataStore.edit { it[Keys.WEB_SEARCH_ENABLED] = enabled }
+    }
+
+    suspend fun setCustomInstructions(instructions: String) {
+        context.nexAiDataStore.edit {
+            it[Keys.CUSTOM_INSTRUCTIONS] = instructions.trim().take(1200)
+        }
+    }
+
+    suspend fun addMemoryFact(fact: String, category: String = "general"): Boolean {
+        var added = false
+        context.nexAiDataStore.edit { prefs ->
+            val current = UserMemoryCodec.decode(prefs[Keys.MEMORY_ITEMS_JSON].orEmpty())
+            val next = UserMemoryCodec.addFact(current, fact, category)
+            if (next.size > current.size) {
+                added = true
+                prefs[Keys.MEMORY_ITEMS_JSON] = UserMemoryCodec.encode(next)
+            }
+        }
+        return added
+    }
+
+    suspend fun removeMemoryFact(id: String) {
+        context.nexAiDataStore.edit { prefs ->
+            val current = UserMemoryCodec.decode(prefs[Keys.MEMORY_ITEMS_JSON].orEmpty())
+            val next = UserMemoryCodec.removeFact(current, id)
+            prefs[Keys.MEMORY_ITEMS_JSON] = UserMemoryCodec.encode(next)
+        }
+    }
+
+    suspend fun clearMemoryFacts() {
+        context.nexAiDataStore.edit { it[Keys.MEMORY_ITEMS_JSON] = "" }
     }
 }

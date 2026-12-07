@@ -3,6 +3,7 @@ package com.example.ui
 import android.app.Application
 import android.net.Uri
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -17,10 +18,24 @@ import com.example.ai.AttachmentProcessor
 import com.example.ai.ChatTurnMessage
 import com.example.ai.ConnectionStatus
 import com.example.ai.ConnectionTestResult
+import com.example.ai.FollowUpSuggestionsParser
+import com.example.ai.LiveSpeechChunker
+import com.example.ai.LiveVoicePhase
+import com.example.ai.LiveVoiceSettings
+import com.example.ai.LiveVoiceTurn
+import com.example.ai.LiveVoiceUiState
+import com.example.ai.MemoryExtractionParser
+import com.example.ai.ResponseTransformMode
+import com.example.ai.SpeechMarkdownSanitizer
+import com.example.ai.UserMemoryCodec
+import com.example.ai.VoicePersona
+import com.example.ai.WebCitation
+import com.example.ai.WebCitationsCodec
 import com.example.data.NexAiRepository
 import com.example.data.local.ArenaSessionEntity
 import com.example.data.local.ConversationEntity
 import com.example.data.local.MessageEntity
+import com.example.data.local.MessageVersionsCodec
 import com.example.data.local.ProviderConfigEntity
 import com.example.data.local.SavedResponseEntity
 import com.example.data.prefs.UserPreferences
@@ -32,6 +47,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -92,8 +108,23 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
     private val _streamingMessage = MutableStateFlow<String?>(null)
     val streamingMessage: StateFlow<String?> = _streamingMessage.asStateFlow()
 
+    private val _streamingReasoning = MutableStateFlow("")
+    val streamingReasoning: StateFlow<String> = _streamingReasoning.asStateFlow()
+
+    private val _isSearchingWeb = MutableStateFlow(false)
+    val isSearchingWeb: StateFlow<Boolean> = _isSearchingWeb.asStateFlow()
+
+    private val _streamingCitations = MutableStateFlow<List<WebCitation>>(emptyList())
+    val streamingCitations: StateFlow<List<WebCitation>> = _streamingCitations.asStateFlow()
+
     private val _isSending = MutableStateFlow(false)
     val isSending: StateFlow<Boolean> = _isSending.asStateFlow()
+
+    private val _isTemporaryChat = MutableStateFlow(false)
+    val isTemporaryChat: StateFlow<Boolean> = _isTemporaryChat.asStateFlow()
+
+    private val _memorySavedNotice = MutableStateFlow<String?>(null)
+    val memorySavedNotice: StateFlow<String?> = _memorySavedNotice.asStateFlow()
 
     private val _activeProvider = MutableStateFlow(AiProviderId.GEMINI)
     val activeProvider: StateFlow<AiProviderId> = _activeProvider.asStateFlow()
@@ -128,12 +159,45 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
     private val _cloudSyncError = MutableStateFlow<String?>(null)
     val cloudSyncError: StateFlow<String?> = _cloudSyncError.asStateFlow()
 
+    private val _voiceStatusNotice = MutableStateFlow<String?>(null)
+    val voiceStatusNotice: StateFlow<String?> = _voiceStatusNotice.asStateFlow()
+
+    private val _vaultRecoveryProviders = MutableStateFlow<List<String>>(emptyList())
+    val vaultRecoveryProviders: StateFlow<List<String>> = _vaultRecoveryProviders.asStateFlow()
+
+    private val _liveVoiceState = MutableStateFlow(LiveVoiceUiState())
+    val liveVoiceState: StateFlow<LiveVoiceUiState> = _liveVoiceState.asStateFlow()
+
+    private val _liveListenSignal = MutableStateFlow(0)
+    val liveListenSignal: StateFlow<Int> = _liveListenSignal.asStateFlow()
+
+    private val _truncatedMessageIds = MutableStateFlow<Set<String>>(emptySet())
+    val truncatedMessageIds: StateFlow<Set<String>> = _truncatedMessageIds.asStateFlow()
+
+    private val _suggestedFollowUps = MutableStateFlow<List<String>>(emptyList())
+    val suggestedFollowUps: StateFlow<List<String>> = _suggestedFollowUps.asStateFlow()
+
+    private var activeStreamingConversationId: String? = null
+    private var activeStreamingIsTemporary: Boolean = false
+    private var activeContinueTarget: MessageEntity? = null
+    private var activeReplaceTarget: MessageEntity? = null
+    private var followUpJob: Job? = null
+    private var memoryExtractionJob: Job? = null
+    private var liveVoiceJob: Job? = null
+    private var liveLoopDelayJob: Job? = null
+    private var liveStreamFinished: Boolean = true
+    private val liveUtteranceLock = Any()
+    private val pendingLiveUtterances = mutableSetOf<String>()
+    private var liveUtteranceSeq: Long = 0L
+    @Volatile
+    private var currentLiveSessionToken: Long = 0L
+
     init {
         viewModelScope.launch {
             repository.ensureDefaultProviderConfigs()
             refreshKeyAvailability()
             preferences.collectLatest { prefs ->
-                if (_activeConversationId.value == null) {
+                if (_activeConversationId.value == null && _activeMessages.value.isEmpty()) {
                     _activeProvider.value = AiProviderId.fromId(prefs.defaultProviderId)
                     _activeModelId.value = prefs.defaultModelId
                 }
@@ -144,6 +208,33 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
 
     override fun onInit(status: Int) {
         ttsReady = status == TextToSpeech.SUCCESS
+        if (ttsReady) {
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+
+                override fun onDone(utteranceId: String?) {
+                    _speakingMessageId.update { current ->
+                        if (utteranceId == null || current == utteranceId) null else current
+                    }
+                    handleLiveUtteranceCompleted(utteranceId)
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    _speakingMessageId.update { current ->
+                        if (utteranceId == null || current == utteranceId) null else current
+                    }
+                    handleLiveUtteranceCompleted(utteranceId)
+                }
+
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                    _speakingMessageId.update { current ->
+                        if (utteranceId == null || current == utteranceId) null else current
+                    }
+                    handleLiveUtteranceCompleted(utteranceId)
+                }
+            })
+        }
     }
 
     override fun onCleared() {
@@ -157,6 +248,21 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
             !provider.requiresUserApiKey || repository.apiKeyVault.hasApiKey(provider)
         }
         _configuredKeysMap.value = map
+        val corrupted = repository.apiKeyVault.corruptedProviders
+        _vaultRecoveryProviders.value = corrupted.map { it.displayName }
+    }
+
+    fun dismissVaultRecoveryWarning() {
+        repository.apiKeyVault.acknowledgeCorruptedKeys()
+        _vaultRecoveryProviders.value = emptyList()
+    }
+
+    fun notifyStatus(message: String?) {
+        _voiceStatusNotice.value = message
+    }
+
+    fun dismissStatusNotice() {
+        _voiceStatusNotice.value = null
     }
 
     fun completeOnboarding() {
@@ -248,12 +354,70 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
         viewModelScope.launch { repository.prefsRepo.toggleFavoriteAssistant(toolId) }
     }
 
+    fun toggleDeepThinking() {
+        viewModelScope.launch {
+            repository.prefsRepo.setDeepThinkingEnabled(!preferences.value.deepThinkingEnabled)
+        }
+    }
+
+    fun toggleWebSearch() {
+        viewModelScope.launch {
+            repository.prefsRepo.setWebSearchEnabled(!preferences.value.webSearchEnabled)
+        }
+    }
+
+    fun setCustomInstructions(instructions: String) {
+        viewModelScope.launch { repository.prefsRepo.setCustomInstructions(instructions) }
+    }
+
+    fun addManualMemory(fact: String) {
+        if (fact.isBlank()) return
+        viewModelScope.launch { repository.prefsRepo.addMemoryFact(fact, category = "manual") }
+    }
+
+    fun removeMemoryItem(id: String) {
+        viewModelScope.launch { repository.prefsRepo.removeMemoryFact(id) }
+    }
+
+    fun clearAllMemories() {
+        viewModelScope.launch { repository.prefsRepo.clearMemoryFacts() }
+    }
+
+    fun dismissMemoryNotice() {
+        _memorySavedNotice.value = null
+    }
+
+    fun toggleTemporaryChat() {
+        val next = !_isTemporaryChat.value
+        activeChatStreamJob?.cancel()
+        followUpJob?.cancel()
+        memoryExtractionJob?.cancel()
+        messageObserverJob?.cancel()
+        activeStreamingConversationId = null
+        activeStreamingIsTemporary = false
+        activeContinueTarget = null
+        activeReplaceTarget = null
+        _truncatedMessageIds.value = emptySet()
+        _suggestedFollowUps.value = emptyList()
+        _memorySavedNotice.value = null
+        _activeConversationId.value = null
+        _activeMessages.value = emptyList()
+        _streamingMessage.value = null
+        _streamingReasoning.value = ""
+        _isSearchingWeb.value = false
+        _streamingCitations.value = emptyList()
+        _isSending.value = false
+        _isTemporaryChat.value = next
+    }
+
     fun selectActiveModel(providerId: AiProviderId, modelId: String, saveAsDefault: Boolean = false) {
         _activeProvider.value = providerId
         _activeModelId.value = modelId
         viewModelScope.launch {
-            _activeConversationId.value?.let { convId ->
-                repository.updateConversationModel(convId, providerId, modelId)
+            if (!_isTemporaryChat.value) {
+                _activeConversationId.value?.let { convId ->
+                    repository.updateConversationModel(convId, providerId, modelId)
+                }
             }
             if (saveAsDefault) {
                 repository.prefsRepo.setDefaultModel(providerId.id, modelId)
@@ -263,27 +427,47 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
 
     fun startNewConversation(initialToolId: String? = null) {
         activeChatStreamJob?.cancel()
+        followUpJob?.cancel()
+        memoryExtractionJob?.cancel()
         messageObserverJob?.cancel()
+        activeStreamingConversationId = null
+        activeStreamingIsTemporary = false
+        activeContinueTarget = null
+        activeReplaceTarget = null
+        _isTemporaryChat.value = false
+        _truncatedMessageIds.value = emptySet()
+        _suggestedFollowUps.value = emptyList()
+        _memorySavedNotice.value = null
         _activeConversationId.value = null
         _activeMessages.value = emptyList()
         _streamingMessage.value = null
+        _streamingReasoning.value = ""
+        _isSearchingWeb.value = false
+        _streamingCitations.value = emptyList()
         _isSending.value = false
         val prefs = preferences.value
         _activeProvider.value = AiProviderId.fromId(prefs.defaultProviderId)
         _activeModelId.value = prefs.defaultModelId
     }
 
-    fun openConversation(conversationId: String) = openConversation(conversationId, cancelActiveStream = true)
-
-    private fun openConversation(conversationId: String, cancelActiveStream: Boolean) {
-        // sendChatMessage() calls this from inside its own coroutine when it creates a new chat.
-        // Cancelling activeChatStreamJob there would cancel the sender itself (message lost, no reply).
-        if (cancelActiveStream) {
-            activeChatStreamJob?.cancel()
-            _streamingMessage.value = null
-            _isSending.value = false
-        }
+    fun openConversation(conversationId: String) {
+        activeChatStreamJob?.cancel()
+        followUpJob?.cancel()
+        memoryExtractionJob?.cancel()
+        activeStreamingConversationId = null
+        activeStreamingIsTemporary = false
+        activeContinueTarget = null
+        activeReplaceTarget = null
+        _isTemporaryChat.value = false
+        _truncatedMessageIds.value = emptySet()
+        _suggestedFollowUps.value = emptyList()
+        _memorySavedNotice.value = null
         _activeConversationId.value = conversationId
+        _streamingMessage.value = null
+        _streamingReasoning.value = ""
+        _isSearchingWeb.value = false
+        _streamingCitations.value = emptyList()
+        _isSending.value = false
         messageObserverJob?.cancel()
         messageObserverJob = viewModelScope.launch {
             val conv = repository.getConversation(conversationId)
@@ -323,6 +507,13 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
             val att = AttachmentProcessor.processImageUri(getApplication(), uri)
             if (att != null) {
                 _pendingAttachments.update { it + att }
+            } else {
+                val isAr = preferences.value.languageCode == "ar"
+                _voiceStatusNotice.value = if (isAr) {
+                    "تعذر تحميل الصورة المرفقة."
+                } else {
+                    "Could not load the selected image."
+                }
             }
         }
     }
@@ -332,6 +523,13 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
             val att = AttachmentProcessor.processDocumentUri(getApplication(), uri)
             if (att != null) {
                 _pendingAttachments.update { it + att }
+            } else {
+                val isAr = preferences.value.languageCode == "ar"
+                _voiceStatusNotice.value = if (isAr) {
+                    "تعذر قراءة الملف المرفق (صيغة غير مدعومة أو الحجم كبير جداً)."
+                } else {
+                    "Could not read attachment (unsupported format or file too large)."
+                }
             }
         }
     }
@@ -353,26 +551,41 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
         val provider = _activeProvider.value
         val modelId = _activeModelId.value
         val prefs = preferences.value
+        val isTemp = _isTemporaryChat.value
 
+        followUpJob?.cancel()
+        _suggestedFollowUps.value = emptyList()
         activeChatStreamJob?.cancel()
         activeChatStreamJob = viewModelScope.launch {
             _isSending.value = true
             _streamingMessage.value = ""
+            _streamingReasoning.value = ""
+            _isSearchingWeb.value = false
+            _streamingCitations.value = emptyList()
             _pendingAttachments.value = emptyList()
 
-            val convId = _activeConversationId.value ?: UUID.randomUUID().toString().also { newId ->
-                val title = prompt.ifBlank { attachments.firstOrNull()?.displayName ?: "New Chat" }.take(44)
-                repository.createOrGetConversation(
-                    id = newId,
-                    title = title,
-                    providerId = provider,
-                    modelId = modelId,
-                    toolId = toolId
-                )
-                openConversation(newId, cancelActiveStream = false)
-                _isSending.value = true
-                _streamingMessage.value = ""
+            val convId = if (isTemp) {
+                TEMP_CONVERSATION_ID
+            } else {
+                _activeConversationId.value ?: UUID.randomUUID().toString().also { newId ->
+                    val title = prompt.ifBlank { attachments.firstOrNull()?.displayName ?: "New Chat" }.take(44)
+                    repository.createOrGetConversation(
+                        id = newId,
+                        title = title,
+                        providerId = provider,
+                        modelId = modelId,
+                        toolId = toolId
+                    )
+                    openConversation(newId)
+                    _isSending.value = true
+                    _streamingMessage.value = ""
+                    _streamingReasoning.value = ""
+                }
             }
+            activeStreamingConversationId = convId
+            activeStreamingIsTemporary = isTemp
+            activeContinueTarget = null
+            activeReplaceTarget = null
 
             val attachmentSummary = attachments.joinToString(", ") { it.displayName }
             val userMsg = MessageEntity(
@@ -384,24 +597,38 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
                 modelId = modelId,
                 attachmentSummary = attachmentSummary
             )
-            repository.saveMessage(userMsg)
+            persistOrUpdateMessage(userMsg, isTemp)
 
-            val historyBefore = repository.getMessagesOnce(convId)
+            val historyBefore = getSessionMessagesOnce(convId, isTemp)
+            val historyLimit = if (prefs.memoryEnabled) 20 else 12
             val turns = buildList {
-                val baseHistory = if (prefs.memoryEnabled) historyBefore.dropLast(1).takeLast(12) else emptyList()
-                baseHistory.forEach { msg ->
-                    add(ChatTurnMessage(role = msg.role, content = msg.content))
-                }
+                historyBefore.dropLast(1)
+                    .filter { !it.isError && it.content.isNotBlank() }
+                    .takeLast(historyLimit)
+                    .forEach { msg ->
+                        add(ChatTurnMessage(role = msg.role, content = msg.content))
+                    }
                 add(ChatTurnMessage(role = "user", content = userMsg.content, attachments = attachments))
             }
+
+            val conv = if (isTemp) null else repository.getConversation(convId)
+            val resolvedSystemPrompt = buildSystemPrompt(
+                langCode = prefs.languageCode,
+                prefs = prefs,
+                toolId = conv?.toolId ?: toolId,
+                isTempChat = isTemp,
+                overridePrompt = systemPromptOverride
+            )
 
             val config = AiRequestConfig(
                 providerId = provider,
                 modelId = modelId,
-                systemPrompt = systemPromptOverride ?: defaultChatSystemPrompt(prefs.languageCode),
+                systemPrompt = resolvedSystemPrompt,
                 temperature = prefs.temperature,
                 maxTokens = prefs.maxTokens,
-                stream = prefs.streamResponses
+                stream = prefs.streamResponses,
+                deepThinking = prefs.deepThinkingEnabled,
+                webSearch = prefs.webSearchEnabled
             )
 
             // Check if user selected an image generation model in chat
@@ -411,11 +638,16 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
                 val res = repository.orchestrator.generateImage(provider, modelId, userMsg.content)
                 res.onSuccess { bmp ->
                     val path = AttachmentProcessor.saveBitmapToCache(getApplication(), bmp, "chat_gen")
-                    saveAssistantReply(convId, "Generated visual concept for: **${userMsg.content}**", provider, modelId, generatedPath = path)
+                    saveAssistantReply(convId, "Generated visual concept for: **${userMsg.content}**", provider, modelId, generatedPath = path, isTemp = isTemp)
                 }.onFailure { err ->
-                    saveAssistantReply(convId, err.localizedMessage ?: "Image generation failed.", provider, modelId, isError = true)
+                    saveAssistantReply(convId, err.localizedMessage ?: "Image generation failed.", provider, modelId, isError = true, isTemp = isTemp)
                 }
+                activeStreamingConversationId = null
+                activeStreamingIsTemporary = false
                 _streamingMessage.value = null
+                _streamingReasoning.value = ""
+                _isSearchingWeb.value = false
+                _streamingCitations.value = emptyList()
                 _isSending.value = false
                 return@launch
             }
@@ -423,55 +655,176 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
             try {
                 var finalModel = modelId
                 var finalText = ""
+                var finalReasoning = ""
+                var finalCitations: List<WebCitation> = emptyList()
+                var finalSearchHtml = ""
+                var reachedTokenLimit = false
                 var errorText: String? = null
                 repository.orchestrator.streamChat(turns, config).collect { event ->
                     when (event) {
-                        is AiStreamEvent.Delta -> _streamingMessage.value = event.text
+                        is AiStreamEvent.SearchingWeb -> {
+                            _isSearchingWeb.value = true
+                        }
+                        is AiStreamEvent.Delta -> {
+                            _isSearchingWeb.value = false
+                            _streamingMessage.value = event.text
+                            if (event.reasoningText.isNotEmpty()) {
+                                _streamingReasoning.value = event.reasoningText
+                            }
+                            if (event.citations.isNotEmpty()) {
+                                _streamingCitations.value = event.citations
+                            }
+                            if (event.searchSuggestionsHtml.isNotBlank()) {
+                                finalSearchHtml = event.searchSuggestionsHtml
+                            }
+                        }
                         is AiStreamEvent.Complete -> {
+                            _isSearchingWeb.value = false
                             finalText = event.fullText
+                            finalReasoning = event.reasoningText.ifBlank { _streamingReasoning.value }
                             finalModel = event.modelUsed
+                            reachedTokenLimit = event.reachedTokenLimit
+                            finalCitations = event.citations.ifEmpty { _streamingCitations.value }
+                            finalSearchHtml = event.searchSuggestionsHtml.ifBlank { finalSearchHtml }
                         }
                         is AiStreamEvent.Error -> {
+                            _isSearchingWeb.value = false
                             errorText = event.message
                         }
                     }
                 }
                 if (errorText != null) {
-                    saveAssistantReply(convId, errorText!!, provider, finalModel, isError = true)
+                    saveAssistantReply(convId, errorText!!, provider, finalModel, isError = true, isTemp = isTemp)
                 } else if (finalText.isNotBlank()) {
-                    saveAssistantReply(convId, finalText, provider, finalModel)
+                    val savedId = saveAssistantReply(
+                        convId = convId,
+                        content = finalText,
+                        provider = provider,
+                        modelId = finalModel,
+                        reasoningText = finalReasoning,
+                        citationsJson = WebCitationsCodec.encode(finalCitations),
+                        searchSuggestionsHtml = finalSearchHtml,
+                        isTemp = isTemp
+                    )
+                    if (reachedTokenLimit) {
+                        _truncatedMessageIds.update { it + savedId }
+                    }
+                    scheduleFollowUpSuggestions(convId, userMsg.content, finalText, provider, finalModel, prefs.languageCode, isTemp)
+                    scheduleMemoryExtraction(userMsg.content, finalText, provider, finalModel)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e("NexAiViewModel", "Chat stream failed", e)
-                saveAssistantReply(convId, e.localizedMessage ?: "Unexpected error.", provider, modelId, isError = true)
+                saveAssistantReply(convId, e.localizedMessage ?: "Unexpected error.", provider, modelId, isError = true, isTemp = isTemp)
             } finally {
+                activeStreamingConversationId = null
+                activeStreamingIsTemporary = false
+                activeContinueTarget = null
+                activeReplaceTarget = null
                 _streamingMessage.value = null
+                _streamingReasoning.value = ""
+                _isSearchingWeb.value = false
+                _streamingCitations.value = emptyList()
                 _isSending.value = false
             }
         }
     }
 
-    private suspend fun saveAssistantReply(
-        convId: String,
-        content: String,
-        provider: AiProviderId,
-        modelId: String,
-        isError: Boolean = false,
-        generatedPath: String = ""
-    ) {
-        val assistantMsg = MessageEntity(
-            id = UUID.randomUUID().toString(),
-            conversationId = convId,
-            role = "assistant",
-            content = content,
-            providerId = provider.id,
-            modelId = modelId,
-            generatedImagePaths = generatedPath,
-            isError = isError
-        )
-        repository.saveMessage(assistantMsg)
+    fun stopGeneration() {
+        val partial = _streamingMessage.value?.trim().orEmpty()
+        val partialReasoning = _streamingReasoning.value.trim()
+        val partialCitationsJson = WebCitationsCodec.encode(_streamingCitations.value)
+        val convId = activeStreamingConversationId
+        val isTemp = activeStreamingIsTemporary
+        val continueTarget = activeContinueTarget
+        val replaceTarget = activeReplaceTarget
+        val provider = _activeProvider.value
+        val modelId = _activeModelId.value
+
+        followUpJob?.cancel()
+        activeChatStreamJob?.cancel()
+        activeChatStreamJob = null
+        activeStreamingConversationId = null
+        activeStreamingIsTemporary = false
+        activeContinueTarget = null
+        activeReplaceTarget = null
+        _streamingMessage.value = null
+        _streamingReasoning.value = ""
+        _isSearchingWeb.value = false
+        _streamingCitations.value = emptyList()
+        _isSending.value = false
+
+        if (partial.isNotBlank() && convId != null) {
+            viewModelScope.launch {
+                when {
+                    continueTarget != null -> {
+                        val updated = mergeContinuationIntoMessage(
+                            continueTarget,
+                            partial,
+                            modelId,
+                            partialReasoning,
+                            partialCitationsJson
+                        )
+                        persistOrUpdateMessage(updated, isTemp)
+                        if (!isTemp) updateConversationPreview(convId, updated.content)
+                    }
+                    replaceTarget != null -> {
+                        val updated = MessageVersionsCodec.appendVersion(
+                            existing = replaceTarget,
+                            newContent = partial,
+                            providerId = provider.id,
+                            modelId = modelId,
+                            reasoningText = partialReasoning,
+                            citationsJson = partialCitationsJson
+                        )
+                        persistOrUpdateMessage(updated, isTemp)
+                        if (!isTemp) updateConversationPreview(convId, partial)
+                    }
+                    else -> {
+                        saveAssistantReply(
+                            convId = convId,
+                            content = partial,
+                            provider = provider,
+                            modelId = modelId,
+                            reasoningText = partialReasoning,
+                            citationsJson = partialCitationsJson,
+                            isTemp = isTemp
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun persistOrUpdateMessage(msg: MessageEntity, isTemp: Boolean) {
+        if (isTemp) {
+            _activeMessages.update { list ->
+                val idx = list.indexOfFirst { it.id == msg.id }
+                if (idx >= 0) {
+                    list.toMutableList().apply { set(idx, msg) }
+                } else {
+                    list + msg
+                }
+            }
+        } else {
+            repository.saveMessage(msg)
+        }
+    }
+
+    private suspend fun deleteMessagesAfterInSession(convId: String, afterTimestamp: Long, isTemp: Boolean) {
+        if (isTemp) {
+            _activeMessages.update { list -> list.filter { it.createdAt <= afterTimestamp } }
+        } else {
+            repository.deleteMessagesAfter(convId, afterTimestamp)
+        }
+    }
+
+    private suspend fun getSessionMessagesOnce(convId: String, isTemp: Boolean): List<MessageEntity> =
+        if (isTemp) _activeMessages.value else repository.getMessagesOnce(convId)
+
+    private suspend fun updateConversationPreview(convId: String, content: String) {
+        if (convId == TEMP_CONVERSATION_ID) return
         repository.getConversation(convId)?.let { conv ->
             repository.upsertConversation(
                 conv.copy(
@@ -482,68 +835,1243 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
-    fun regenerateResponse(assistantMessage: MessageEntity) {
-        if (_isSending.value) return
-        val convId = assistantMessage.conversationId
+    private suspend fun saveAssistantReply(
+        convId: String,
+        content: String,
+        provider: AiProviderId,
+        modelId: String,
+        isError: Boolean = false,
+        generatedPath: String = "",
+        reasoningText: String = "",
+        citationsJson: String = "",
+        searchSuggestionsHtml: String = "",
+        isTemp: Boolean = false
+    ): String {
+        val assistantMsg = MessageEntity(
+            id = UUID.randomUUID().toString(),
+            conversationId = convId,
+            role = "assistant",
+            content = content,
+            providerId = provider.id,
+            modelId = modelId,
+            generatedImagePaths = generatedPath,
+            isError = isError,
+            reasoningText = reasoningText,
+            citationsJson = citationsJson,
+            searchSuggestionsHtml = searchSuggestionsHtml
+        )
+        persistOrUpdateMessage(assistantMsg, isTemp)
+        if (!isTemp) updateConversationPreview(convId, content)
+        return assistantMsg.id
+    }
+
+    private fun mergeContinuation(existing: String, continuation: String): String {
+        val left = existing.trimEnd()
+        val right = continuation.trimStart()
+        return if (left.isEmpty()) right else "$left\n$right"
+    }
+
+    private fun mergeContinuationIntoMessage(
+        target: MessageEntity,
+        continuation: String,
+        usedModel: String,
+        extraReasoning: String = "",
+        extraCitationsJson: String = "",
+        extraSearchHtml: String = ""
+    ): MessageEntity {
+        val merged = mergeContinuation(target.content, continuation)
+        val mergedReasoning = when {
+            extraReasoning.isBlank() -> target.reasoningText
+            target.reasoningText.isBlank() -> extraReasoning
+            else -> "${target.reasoningText.trimEnd()}\n\n$extraReasoning"
+        }
+        val mergedCitations = WebCitationsCodec.encode(
+            WebCitationsCodec.decode(target.citationsJson) + WebCitationsCodec.decode(extraCitationsJson)
+        )
+        val mergedSearchHtml = extraSearchHtml.ifBlank { target.searchSuggestionsHtml }
+        if (target.versionsJson.isBlank()) {
+            return target.copy(
+                content = merged,
+                modelId = usedModel,
+                reasoningText = mergedReasoning,
+                citationsJson = mergedCitations,
+                searchSuggestionsHtml = mergedSearchHtml
+            )
+        }
+        val versions = MessageVersionsCodec.decode(target).toMutableList()
+        val idx = target.activeVersionIndex.coerceIn(0, (versions.size - 1).coerceAtLeast(0))
+        if (versions.isNotEmpty()) {
+            versions[idx] = versions[idx].copy(
+                content = merged,
+                modelId = usedModel,
+                reasoningText = mergedReasoning,
+                citationsJson = mergedCitations,
+                searchSuggestionsHtml = mergedSearchHtml
+            )
+        }
+        return target.copy(
+            content = merged,
+            modelId = usedModel,
+            reasoningText = mergedReasoning,
+            citationsJson = mergedCitations,
+            searchSuggestionsHtml = mergedSearchHtml,
+            versionsJson = MessageVersionsCodec.encode(versions)
+        )
+    }
+
+    fun switchMessageVersion(messageId: String, targetIndex: Int) {
+        val msg = _activeMessages.value.firstOrNull { it.id == messageId } ?: return
+        val isTemp = _isTemporaryChat.value || msg.conversationId == TEMP_CONVERSATION_ID
+        val updated = MessageVersionsCodec.selectVersion(msg, targetIndex)
         viewModelScope.launch {
-            val all = repository.getMessagesOnce(convId)
-            val idx = all.indexOfFirst { it.id == assistantMessage.id }
-            if (idx <= 0) return@launch
-            val priorUser = all.take(idx).lastOrNull { it.role == "user" } ?: return@launch
-            repository.deleteMessagesFrom(convId, assistantMessage.createdAt)
+            persistOrUpdateMessage(updated, isTemp)
+            if (!isTemp && _activeMessages.value.lastOrNull()?.id == messageId) {
+                updateConversationPreview(msg.conversationId, updated.content)
+            }
+        }
+    }
+
+    fun editAndResendMessage(userMessage: MessageEntity, newContent: String) {
+        val trimmed = newContent.trim()
+        if (trimmed.isBlank() || _isSending.value) return
+        val convId = userMessage.conversationId
+        val isTemp = _isTemporaryChat.value || convId == TEMP_CONVERSATION_ID
+
+        followUpJob?.cancel()
+        _suggestedFollowUps.value = emptyList()
+        activeChatStreamJob?.cancel()
+        activeChatStreamJob = viewModelScope.launch {
+            deleteMessagesAfterInSession(convId, userMessage.createdAt, isTemp)
+            val updatedUser = userMessage.copy(content = trimmed)
+            persistOrUpdateMessage(updatedUser, isTemp)
+
+            activeStreamingConversationId = convId
+            activeStreamingIsTemporary = isTemp
+            activeContinueTarget = null
+            activeReplaceTarget = null
             _isSending.value = true
             _streamingMessage.value = ""
+            _streamingReasoning.value = ""
+            _isSearchingWeb.value = false
+            _streamingCitations.value = emptyList()
+
             val provider = _activeProvider.value
             val modelId = _activeModelId.value
             val prefs = preferences.value
-            val turns = all.take(idx).map { ChatTurnMessage(it.role, it.content) }
+            val conv = if (isTemp) null else repository.getConversation(convId)
+            val resolvedSystemPrompt = buildSystemPrompt(
+                langCode = prefs.languageCode,
+                prefs = prefs,
+                toolId = conv?.toolId,
+                isTempChat = isTemp
+            )
+
+            val allAfter = getSessionMessagesOnce(convId, isTemp)
+            val historyLimit = if (prefs.memoryEnabled) 20 else 12
+            val turns = allAfter
+                .filter { !it.isError && it.content.isNotBlank() }
+                .takeLast(historyLimit)
+                .map { ChatTurnMessage(it.role, it.content) }
+
             val config = AiRequestConfig(
                 providerId = provider,
                 modelId = modelId,
-                systemPrompt = defaultChatSystemPrompt(prefs.languageCode),
+                systemPrompt = resolvedSystemPrompt,
                 temperature = prefs.temperature,
                 maxTokens = prefs.maxTokens,
-                stream = prefs.streamResponses
+                stream = prefs.streamResponses,
+                deepThinking = prefs.deepThinkingEnabled,
+                webSearch = prefs.webSearchEnabled
             )
             try {
                 var finalText = ""
+                var finalReasoning = ""
+                var finalCitations: List<WebCitation> = emptyList()
+                var finalSearchHtml = ""
                 var usedModel = modelId
+                var reachedTokenLimit = false
                 var err: String? = null
                 repository.orchestrator.streamChat(turns, config).collect { evt ->
                     when (evt) {
-                        is AiStreamEvent.Delta -> _streamingMessage.value = evt.text
-                        is AiStreamEvent.Complete -> {
-                            finalText = evt.fullText
-                            usedModel = evt.modelUsed
+                        is AiStreamEvent.SearchingWeb -> _isSearchingWeb.value = true
+                        is AiStreamEvent.Delta -> {
+                            _isSearchingWeb.value = false
+                            _streamingMessage.value = evt.text
+                            if (evt.reasoningText.isNotEmpty()) _streamingReasoning.value = evt.reasoningText
+                            if (evt.citations.isNotEmpty()) _streamingCitations.value = evt.citations
+                            if (evt.searchSuggestionsHtml.isNotBlank()) finalSearchHtml = evt.searchSuggestionsHtml
                         }
-                        is AiStreamEvent.Error -> err = evt.message
+                        is AiStreamEvent.Complete -> {
+                            _isSearchingWeb.value = false
+                            finalText = evt.fullText
+                            finalReasoning = evt.reasoningText.ifBlank { _streamingReasoning.value }
+                            usedModel = evt.modelUsed
+                            reachedTokenLimit = evt.reachedTokenLimit
+                            finalCitations = evt.citations.ifEmpty { _streamingCitations.value }
+                            finalSearchHtml = evt.searchSuggestionsHtml.ifBlank { finalSearchHtml }
+                        }
+                        is AiStreamEvent.Error -> {
+                            _isSearchingWeb.value = false
+                            err = evt.message
+                        }
                     }
                 }
-                if (err != null) saveAssistantReply(convId, err!!, provider, usedModel, isError = true)
-                else if (finalText.isNotBlank()) saveAssistantReply(convId, finalText, provider, usedModel)
+                if (err != null) {
+                    saveAssistantReply(convId, err!!, provider, usedModel, isError = true, isTemp = isTemp)
+                } else if (finalText.isNotBlank()) {
+                    val savedId = saveAssistantReply(
+                        convId = convId,
+                        content = finalText,
+                        provider = provider,
+                        modelId = usedModel,
+                        reasoningText = finalReasoning,
+                        citationsJson = WebCitationsCodec.encode(finalCitations),
+                        searchSuggestionsHtml = finalSearchHtml,
+                        isTemp = isTemp
+                    )
+                    if (reachedTokenLimit) {
+                        _truncatedMessageIds.update { it + savedId }
+                    }
+                    scheduleFollowUpSuggestions(convId, trimmed, finalText, provider, usedModel, prefs.languageCode, isTemp)
+                    scheduleMemoryExtraction(trimmed, finalText, provider, usedModel)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("NexAiViewModel", "Edit & resend failed", e)
+                saveAssistantReply(convId, e.localizedMessage ?: "Unexpected error.", provider, modelId, isError = true, isTemp = isTemp)
             } finally {
+                activeStreamingConversationId = null
+                activeStreamingIsTemporary = false
+                activeContinueTarget = null
+                activeReplaceTarget = null
                 _streamingMessage.value = null
+                _streamingReasoning.value = ""
+                _isSearchingWeb.value = false
+                _streamingCitations.value = emptyList()
                 _isSending.value = false
             }
         }
     }
 
+    fun regenerateResponse(assistantMessage: MessageEntity) {
+        if (_isSending.value) return
+        val convId = assistantMessage.conversationId
+        val isTemp = _isTemporaryChat.value || convId == TEMP_CONVERSATION_ID
+        followUpJob?.cancel()
+        _suggestedFollowUps.value = emptyList()
+        activeChatStreamJob?.cancel()
+        activeChatStreamJob = viewModelScope.launch {
+            val all = getSessionMessagesOnce(convId, isTemp)
+            val idx = all.indexOfFirst { it.id == assistantMessage.id }
+            if (idx <= 0) return@launch
+            val priorUser = all.take(idx).lastOrNull { it.role == "user" } ?: return@launch
+            _truncatedMessageIds.update { it - assistantMessage.id }
+            deleteMessagesAfterInSession(convId, assistantMessage.createdAt, isTemp)
+
+            activeStreamingConversationId = convId
+            activeStreamingIsTemporary = isTemp
+            activeContinueTarget = null
+            activeReplaceTarget = assistantMessage
+            _isSending.value = true
+            _streamingMessage.value = ""
+            _streamingReasoning.value = ""
+            _isSearchingWeb.value = false
+            _streamingCitations.value = emptyList()
+            val provider = _activeProvider.value
+            val modelId = _activeModelId.value
+            val prefs = preferences.value
+            val conv = if (isTemp) null else repository.getConversation(convId)
+            val resolvedSystemPrompt = buildSystemPrompt(
+                langCode = prefs.languageCode,
+                prefs = prefs,
+                toolId = conv?.toolId,
+                isTempChat = isTemp
+            )
+
+            val historyLimit = if (prefs.memoryEnabled) 20 else 12
+            val turns = all.take(idx)
+                .filter { !it.isError && it.content.isNotBlank() }
+                .takeLast(historyLimit)
+                .map { ChatTurnMessage(it.role, it.content) }
+            if (turns.isEmpty()) {
+                activeStreamingConversationId = null
+                activeStreamingIsTemporary = false
+                activeReplaceTarget = null
+                _streamingMessage.value = null
+                _streamingReasoning.value = ""
+                _isSearchingWeb.value = false
+                _streamingCitations.value = emptyList()
+                _isSending.value = false
+                return@launch
+            }
+
+            val config = AiRequestConfig(
+                providerId = provider,
+                modelId = modelId,
+                systemPrompt = resolvedSystemPrompt,
+                temperature = prefs.temperature,
+                maxTokens = prefs.maxTokens,
+                stream = prefs.streamResponses,
+                deepThinking = prefs.deepThinkingEnabled,
+                webSearch = prefs.webSearchEnabled
+            )
+            try {
+                var finalText = ""
+                var finalReasoning = ""
+                var finalCitations: List<WebCitation> = emptyList()
+                var finalSearchHtml = ""
+                var usedModel = modelId
+                var reachedTokenLimit = false
+                var err: String? = null
+                repository.orchestrator.streamChat(turns, config).collect { evt ->
+                    when (evt) {
+                        is AiStreamEvent.SearchingWeb -> _isSearchingWeb.value = true
+                        is AiStreamEvent.Delta -> {
+                            _isSearchingWeb.value = false
+                            _streamingMessage.value = evt.text
+                            if (evt.reasoningText.isNotEmpty()) _streamingReasoning.value = evt.reasoningText
+                            if (evt.citations.isNotEmpty()) _streamingCitations.value = evt.citations
+                            if (evt.searchSuggestionsHtml.isNotBlank()) finalSearchHtml = evt.searchSuggestionsHtml
+                        }
+                        is AiStreamEvent.Complete -> {
+                            _isSearchingWeb.value = false
+                            finalText = evt.fullText
+                            finalReasoning = evt.reasoningText.ifBlank { _streamingReasoning.value }
+                            usedModel = evt.modelUsed
+                            reachedTokenLimit = evt.reachedTokenLimit
+                            finalCitations = evt.citations.ifEmpty { _streamingCitations.value }
+                            finalSearchHtml = evt.searchSuggestionsHtml.ifBlank { finalSearchHtml }
+                        }
+                        is AiStreamEvent.Error -> {
+                            _isSearchingWeb.value = false
+                            err = evt.message
+                        }
+                    }
+                }
+                if (err != null) {
+                    saveAssistantReply(convId, err!!, provider, usedModel, isError = true, isTemp = isTemp)
+                } else if (finalText.isNotBlank()) {
+                    val updated = MessageVersionsCodec.appendVersion(
+                        existing = assistantMessage,
+                        newContent = finalText,
+                        providerId = provider.id,
+                        modelId = usedModel,
+                        reasoningText = finalReasoning,
+                        citationsJson = WebCitationsCodec.encode(finalCitations),
+                        searchSuggestionsHtml = finalSearchHtml
+                    )
+                    persistOrUpdateMessage(updated, isTemp)
+                    if (!isTemp) updateConversationPreview(convId, finalText)
+                    if (reachedTokenLimit) {
+                        _truncatedMessageIds.update { it + updated.id }
+                    }
+                    scheduleFollowUpSuggestions(convId, priorUser.content, finalText, provider, usedModel, prefs.languageCode, isTemp)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("NexAiViewModel", "Regenerate stream failed", e)
+                saveAssistantReply(convId, e.localizedMessage ?: "Unexpected error.", provider, modelId, isError = true, isTemp = isTemp)
+            } finally {
+                activeStreamingConversationId = null
+                activeStreamingIsTemporary = false
+                activeContinueTarget = null
+                activeReplaceTarget = null
+                _streamingMessage.value = null
+                _streamingReasoning.value = ""
+                _isSearchingWeb.value = false
+                _streamingCitations.value = emptyList()
+                _isSending.value = false
+            }
+        }
+    }
+
+    fun transformResponse(assistantMessage: MessageEntity, mode: ResponseTransformMode) {
+        if (_isSending.value || assistantMessage.isError) return
+        val convId = assistantMessage.conversationId
+        val isTemp = _isTemporaryChat.value || convId == TEMP_CONVERSATION_ID
+        followUpJob?.cancel()
+        _suggestedFollowUps.value = emptyList()
+        activeChatStreamJob?.cancel()
+        activeChatStreamJob = viewModelScope.launch {
+            val all = getSessionMessagesOnce(convId, isTemp)
+            val idx = all.indexOfFirst { it.id == assistantMessage.id }
+            if (idx < 0) return@launch
+            _truncatedMessageIds.update { it - assistantMessage.id }
+
+            activeStreamingConversationId = convId
+            activeStreamingIsTemporary = isTemp
+            activeContinueTarget = null
+            activeReplaceTarget = assistantMessage
+            _isSending.value = true
+            _streamingMessage.value = ""
+            _streamingReasoning.value = ""
+            _isSearchingWeb.value = false
+            _streamingCitations.value = emptyList()
+
+            val provider = _activeProvider.value
+            val modelId = _activeModelId.value
+            val prefs = preferences.value
+            val isArabic = prefs.languageCode == "ar" || assistantMessage.content.any { it in '\u0600'..'\u06FF' }
+            val conv = if (isTemp) null else repository.getConversation(convId)
+            val resolvedSystemPrompt = buildSystemPrompt(
+                langCode = prefs.languageCode,
+                prefs = prefs,
+                toolId = conv?.toolId,
+                isTempChat = isTemp
+            )
+
+            val priorContext = all.take(idx)
+                .filter { !it.isError && it.content.isNotBlank() }
+                .takeLast(8)
+                .map { ChatTurnMessage(it.role, it.content) }
+            val transformPrompt = buildString {
+                append(mode.instruction(isArabic))
+                append("\n\n---\n")
+                append(assistantMessage.content)
+            }
+            val turns = priorContext + ChatTurnMessage("user", transformPrompt)
+
+            val config = AiRequestConfig(
+                providerId = provider,
+                modelId = modelId,
+                systemPrompt = resolvedSystemPrompt,
+                temperature = prefs.temperature,
+                maxTokens = prefs.maxTokens,
+                stream = prefs.streamResponses,
+                deepThinking = prefs.deepThinkingEnabled
+            )
+            try {
+                var finalText = ""
+                var finalReasoning = ""
+                var usedModel = modelId
+                var reachedTokenLimit = false
+                var err: String? = null
+                repository.orchestrator.streamChat(turns, config).collect { evt ->
+                    when (evt) {
+                        is AiStreamEvent.SearchingWeb -> _isSearchingWeb.value = true
+                        is AiStreamEvent.Delta -> {
+                            _isSearchingWeb.value = false
+                            _streamingMessage.value = evt.text
+                            if (evt.reasoningText.isNotEmpty()) _streamingReasoning.value = evt.reasoningText
+                        }
+                        is AiStreamEvent.Complete -> {
+                            _isSearchingWeb.value = false
+                            finalText = evt.fullText
+                            finalReasoning = evt.reasoningText.ifBlank { _streamingReasoning.value }
+                            usedModel = evt.modelUsed
+                            reachedTokenLimit = evt.reachedTokenLimit
+                        }
+                        is AiStreamEvent.Error -> {
+                            _isSearchingWeb.value = false
+                            err = evt.message
+                        }
+                    }
+                }
+                if (err != null) {
+                    saveAssistantReply(convId, err!!, provider, usedModel, isError = true, isTemp = isTemp)
+                } else if (finalText.isNotBlank()) {
+                    val updated = MessageVersionsCodec.appendVersion(
+                        existing = assistantMessage,
+                        newContent = finalText,
+                        providerId = provider.id,
+                        modelId = usedModel,
+                        reasoningText = finalReasoning,
+                        citationsJson = assistantMessage.citationsJson,
+                        searchSuggestionsHtml = assistantMessage.searchSuggestionsHtml
+                    )
+                    persistOrUpdateMessage(updated, isTemp)
+                    if (!isTemp && all.lastOrNull()?.id == assistantMessage.id) {
+                        updateConversationPreview(convId, finalText)
+                    }
+                    if (reachedTokenLimit) {
+                        _truncatedMessageIds.update { it + updated.id }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("NexAiViewModel", "Transform stream failed", e)
+                saveAssistantReply(convId, e.localizedMessage ?: "Unexpected error.", provider, modelId, isError = true, isTemp = isTemp)
+            } finally {
+                activeStreamingConversationId = null
+                activeStreamingIsTemporary = false
+                activeContinueTarget = null
+                activeReplaceTarget = null
+                _streamingMessage.value = null
+                _streamingReasoning.value = ""
+                _isSearchingWeb.value = false
+                _streamingCitations.value = emptyList()
+                _isSending.value = false
+            }
+        }
+    }
+
+    fun continueResponse(assistantMessage: MessageEntity) {
+        if (_isSending.value) return
+        val convId = assistantMessage.conversationId
+        val isTemp = _isTemporaryChat.value || convId == TEMP_CONVERSATION_ID
+        followUpJob?.cancel()
+        _suggestedFollowUps.value = emptyList()
+        activeChatStreamJob?.cancel()
+        activeChatStreamJob = viewModelScope.launch {
+            val all = getSessionMessagesOnce(convId, isTemp)
+            val idx = all.indexOfFirst { it.id == assistantMessage.id }
+            if (idx < 0) return@launch
+            _truncatedMessageIds.update { it - assistantMessage.id }
+
+            activeStreamingConversationId = convId
+            activeStreamingIsTemporary = isTemp
+            activeContinueTarget = assistantMessage
+            activeReplaceTarget = null
+            _isSending.value = true
+            _streamingMessage.value = ""
+            _streamingReasoning.value = ""
+            _isSearchingWeb.value = false
+            _streamingCitations.value = emptyList()
+            val provider = _activeProvider.value
+            val modelId = _activeModelId.value
+            val prefs = preferences.value
+            val conv = if (isTemp) null else repository.getConversation(convId)
+            val resolvedSystemPrompt = buildSystemPrompt(
+                langCode = prefs.languageCode,
+                prefs = prefs,
+                toolId = conv?.toolId,
+                isTempChat = isTemp
+            )
+
+            val historyTurns = all.take(idx + 1)
+                .filter { !it.isError && it.content.isNotBlank() }
+                .takeLast(15)
+                .map { ChatTurnMessage(it.role, it.content) }
+            val turns = historyTurns + ChatTurnMessage(
+                role = "user",
+                content = "Continue directly from where you stopped without repeating previous text."
+            )
+
+            val config = AiRequestConfig(
+                providerId = provider,
+                modelId = modelId,
+                systemPrompt = resolvedSystemPrompt,
+                temperature = prefs.temperature,
+                maxTokens = prefs.maxTokens,
+                stream = prefs.streamResponses,
+                deepThinking = prefs.deepThinkingEnabled,
+                webSearch = prefs.webSearchEnabled
+            )
+            try {
+                var finalText = ""
+                var finalReasoning = ""
+                var finalCitations: List<WebCitation> = emptyList()
+                var finalSearchHtml = ""
+                var usedModel = modelId
+                var reachedTokenLimit = false
+                var err: String? = null
+                repository.orchestrator.streamChat(turns, config).collect { evt ->
+                    when (evt) {
+                        is AiStreamEvent.SearchingWeb -> _isSearchingWeb.value = true
+                        is AiStreamEvent.Delta -> {
+                            _isSearchingWeb.value = false
+                            _streamingMessage.value = evt.text
+                            if (evt.reasoningText.isNotEmpty()) _streamingReasoning.value = evt.reasoningText
+                            if (evt.citations.isNotEmpty()) _streamingCitations.value = evt.citations
+                            if (evt.searchSuggestionsHtml.isNotBlank()) finalSearchHtml = evt.searchSuggestionsHtml
+                        }
+                        is AiStreamEvent.Complete -> {
+                            _isSearchingWeb.value = false
+                            finalText = evt.fullText
+                            finalReasoning = evt.reasoningText.ifBlank { _streamingReasoning.value }
+                            usedModel = evt.modelUsed
+                            reachedTokenLimit = evt.reachedTokenLimit
+                            finalCitations = evt.citations.ifEmpty { _streamingCitations.value }
+                            finalSearchHtml = evt.searchSuggestionsHtml.ifBlank { finalSearchHtml }
+                        }
+                        is AiStreamEvent.Error -> {
+                            _isSearchingWeb.value = false
+                            err = evt.message
+                        }
+                    }
+                }
+                if (err != null) {
+                    saveAssistantReply(convId, err!!, provider, usedModel, isError = true, isTemp = isTemp)
+                } else if (finalText.isNotBlank()) {
+                    val updated = mergeContinuationIntoMessage(
+                        assistantMessage,
+                        finalText,
+                        usedModel,
+                        finalReasoning,
+                        WebCitationsCodec.encode(finalCitations),
+                        finalSearchHtml
+                    )
+                    persistOrUpdateMessage(updated, isTemp)
+                    if (!isTemp) updateConversationPreview(convId, updated.content)
+                    if (reachedTokenLimit) {
+                        _truncatedMessageIds.update { it + assistantMessage.id }
+                    } else {
+                        val lastUser = all.take(idx).lastOrNull { it.role == "user" }?.content.orEmpty()
+                        scheduleFollowUpSuggestions(convId, lastUser, updated.content, provider, usedModel, prefs.languageCode, isTemp)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("NexAiViewModel", "Continue stream failed", e)
+                saveAssistantReply(convId, e.localizedMessage ?: "Unexpected error.", provider, modelId, isError = true, isTemp = isTemp)
+            } finally {
+                activeStreamingConversationId = null
+                activeStreamingIsTemporary = false
+                activeContinueTarget = null
+                activeReplaceTarget = null
+                _streamingMessage.value = null
+                _streamingReasoning.value = ""
+                _isSearchingWeb.value = false
+                _streamingCitations.value = emptyList()
+                _isSending.value = false
+            }
+        }
+    }
+
+    private fun scheduleFollowUpSuggestions(
+        convId: String,
+        userPrompt: String,
+        assistantReply: String,
+        provider: AiProviderId,
+        modelId: String,
+        langCode: String,
+        isTemp: Boolean = false
+    ) {
+        if (assistantReply.trim().length < 30) return
+        followUpJob?.cancel()
+        followUpJob = viewModelScope.launch {
+            try {
+                val followModel = if (provider == AiProviderId.GEMINI) "gemini-3.5-flash-lite" else modelId
+                val replyArabic = assistantReply.any { it in '\u0600'..'\u06FF' }
+                val langDirective = if (langCode == "ar" || replyArabic) {
+                    "Write the 3 short follow-up questions in Arabic."
+                } else {
+                    "Write the 3 short follow-up questions in the same language as the reply."
+                }
+                val prompt = buildString {
+                    append("Suggest 3 concise, high-value follow-up questions or next actions (under 65 chars each) that the user would naturally ask next. ")
+                    append(langDirective)
+                    append(" Return ONLY a JSON array of 3 strings, with no extra text.\n\n")
+                    if (userPrompt.isNotBlank()) {
+                        append("User asked: ").append(userPrompt.take(300)).append("\n\n")
+                    }
+                    append("Assistant replied: ").append(assistantReply.take(900))
+                }
+                val config = AiRequestConfig(
+                    providerId = provider,
+                    modelId = followModel,
+                    systemPrompt = "You generate 3 short contextual follow-up prompts as a strict JSON array of strings.",
+                    temperature = 0.4f,
+                    maxTokens = 220,
+                    stream = false
+                )
+                var resultText = ""
+                repository.orchestrator.streamChat(
+                    listOf(ChatTurnMessage("user", prompt)),
+                    config
+                ).collect { evt ->
+                    if (evt is AiStreamEvent.Complete) {
+                        resultText = evt.fullText
+                    }
+                }
+                val stillSameSession = if (isTemp) _isTemporaryChat.value else _activeConversationId.value == convId
+                if (stillSameSession && !_isSending.value) {
+                    val suggestions = FollowUpSuggestionsParser.parse(resultText)
+                    if (suggestions.isNotEmpty()) {
+                        _suggestedFollowUps.value = suggestions
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Non-critical background enhancement; never disrupt chat UX
+            }
+        }
+    }
+
+    private fun scheduleMemoryExtraction(
+        userPrompt: String,
+        assistantReply: String,
+        provider: AiProviderId,
+        modelId: String
+    ) {
+        val prefs = preferences.value
+        if (!prefs.memoryEnabled || _isTemporaryChat.value || userPrompt.trim().length < 16) return
+        memoryExtractionJob?.cancel()
+        memoryExtractionJob = viewModelScope.launch {
+            try {
+                val extractModel = if (provider == AiProviderId.GEMINI) "gemini-3.5-flash-lite" else modelId
+                val existingFacts = UserMemoryCodec.decode(prefs.memoryItemsJson).map { it.fact }
+                val extractionPrompt = buildString {
+                    append("Identify ONLY durable, long-term personal facts, preferences, skills, tools, or ongoing projects explicitly revealed by the USER (not one-off trivia questions). ")
+                    append("Write each fact concisely in the user's language (under 140 chars). ")
+                    append("Do NOT repeat already known facts. Return ONLY a JSON array of 0 to 2 strings (or [] if none).\n\n")
+                    if (existingFacts.isNotEmpty()) {
+                        append("Already known:\n")
+                        existingFacts.takeLast(12).forEach { append("- ").append(it).append('\n') }
+                        append('\n')
+                    }
+                    append("User message: ").append(userPrompt.take(700)).append('\n')
+                    append("Assistant reply context: ").append(assistantReply.take(250))
+                }
+                val config = AiRequestConfig(
+                    providerId = provider,
+                    modelId = extractModel,
+                    systemPrompt = "You extract durable user profile facts into a strict JSON array of strings. Output [] whenever there are no lasting personal facts or preferences.",
+                    temperature = 0.1f,
+                    maxTokens = 160,
+                    stream = false
+                )
+                var rawOut = ""
+                repository.orchestrator.streamChat(
+                    listOf(ChatTurnMessage("user", extractionPrompt)),
+                    config
+                ).collect { evt ->
+                    if (evt is AiStreamEvent.Complete) {
+                        rawOut = evt.fullText
+                    }
+                }
+                val facts = MemoryExtractionParser.parse(rawOut)
+                var latestAdded: String? = null
+                facts.forEach { fact ->
+                    if (repository.prefsRepo.addMemoryFact(fact, category = "auto")) {
+                        latestAdded = fact
+                    }
+                }
+                if (latestAdded != null && !_isTemporaryChat.value) {
+                    _memorySavedNotice.value = latestAdded
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Silent background memory enhancement
+            }
+        }
+    }
+
     fun setMessageFeedback(messageId: String, feedback: Int) {
-        viewModelScope.launch { repository.setMessageFeedback(messageId, feedback) }
+        val isTemp = _isTemporaryChat.value
+        if (isTemp) {
+            _activeMessages.update { list ->
+                list.map { if (it.id == messageId) it.copy(feedback = feedback) else it }
+            }
+        } else {
+            viewModelScope.launch { repository.setMessageFeedback(messageId, feedback) }
+        }
     }
 
     fun toggleSpeakMessage(messageId: String, text: String) {
-        if (!ttsReady) return
+        val isArabicPref = preferences.value.languageCode == "ar"
+        if (!ttsReady || tts == null) {
+            _voiceStatusNotice.value = if (isArabicPref) {
+                "محرك القراءة الصوتية غير جاهز أو غير مدعوم على الجهاز."
+            } else {
+                "Text-to-speech engine is still initializing or unavailable."
+            }
+            return
+        }
         if (_speakingMessageId.value == messageId) {
             tts?.stop()
             _speakingMessageId.value = null
             return
         }
+        val cleanText = SpeechMarkdownSanitizer.sanitizeForSpeech(
+            markdown = text,
+            isArabicFallback = isArabicPref
+        )
+        if (cleanText.isBlank()) return
+
         tts?.stop()
-        val lang = if (preferences.value.languageCode == "ar") Locale("ar") else Locale.US
-        tts?.language = lang
+        val useArabicVoice = SpeechMarkdownSanitizer.containsArabic(cleanText) || isArabicPref
+        val targetLocale = if (useArabicVoice) Locale("ar") else Locale.US
+        val langResult = tts?.setLanguage(targetLocale) ?: TextToSpeech.LANG_NOT_SUPPORTED
+        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+            tts?.setLanguage(Locale.getDefault())
+            _voiceStatusNotice.value = if (isArabicPref) {
+                "حزمة الصوت لهذه اللغة غير مثبتة؛ سيتم استخدام الصوت الافتراضي."
+            } else {
+                "Voice pack for this language is missing; playing fallback voice."
+            }
+        }
         _speakingMessageId.value = messageId
-        tts?.speak(text.take(3500), TextToSpeech.QUEUE_FLUSH, null, messageId)
+        val speakStatus = tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, messageId)
+        if (speakStatus == TextToSpeech.ERROR) {
+            _speakingMessageId.value = null
+        }
+    }
+
+    // ==================== Interactive Live Voice Studio ====================
+
+    fun openLiveVoiceSession(startListeningImmediately: Boolean = true) {
+        if (_isSending.value) stopGeneration()
+        tts?.stop()
+        _speakingMessageId.value = null
+        liveLoopDelayJob?.cancel()
+        liveVoiceJob?.cancel()
+        synchronized(liveUtteranceLock) {
+            pendingLiveUtterances.clear()
+            currentLiveSessionToken++
+        }
+        liveStreamFinished = true
+
+        val recent = _activeMessages.value
+            .filter { !it.isError && it.content.isNotBlank() }
+            .takeLast(6)
+            .map { LiveVoiceTurn(id = it.id, role = it.role, text = it.content) }
+
+        val initialPhase = if (startListeningImmediately) LiveVoicePhase.LISTENING else LiveVoicePhase.PAUSED
+        _liveVoiceState.value = LiveVoiceUiState(
+            isActive = true,
+            phase = initialPhase,
+            isMuted = !startListeningImmediately,
+            recentTurns = recent,
+            settings = _liveVoiceState.value.settings
+        )
+        if (startListeningImmediately) {
+            _liveListenSignal.update { it + 1 }
+        }
+    }
+
+    fun closeLiveVoiceSession() {
+        liveLoopDelayJob?.cancel()
+        liveVoiceJob?.cancel()
+        liveVoiceJob = null
+        synchronized(liveUtteranceLock) {
+            pendingLiveUtterances.clear()
+            currentLiveSessionToken++
+        }
+        liveStreamFinished = true
+        tts?.stop()
+        tts?.setPitch(1.0f)
+        tts?.setSpeechRate(1.0f)
+        _liveVoiceState.update { LiveVoiceUiState(settings = it.settings) }
+    }
+
+    fun updateLiveMicRms(rmsdB: Float) {
+        if (!_liveVoiceState.value.isActive) return
+        val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+        _liveVoiceState.update { it.copy(micAmplitude = normalized) }
+    }
+
+    fun updateLivePartialTranscript(partial: String) {
+        if (!_liveVoiceState.value.isActive || partial.isBlank()) return
+        _liveVoiceState.update { it.copy(liveTranscript = partial.trim()) }
+    }
+
+    fun onLiveRecognizerError(message: String?, keepListening: Boolean = false) {
+        if (!_liveVoiceState.value.isActive) return
+        if (_liveVoiceState.value.phase != LiveVoicePhase.LISTENING) return
+        if (keepListening && !_liveVoiceState.value.isMuted) {
+            _liveListenSignal.update { it + 1 }
+        } else {
+            _liveVoiceState.update {
+                it.copy(
+                    phase = LiveVoicePhase.PAUSED,
+                    micAmplitude = 0f,
+                    statusNotice = message
+                )
+            }
+        }
+    }
+
+    fun toggleLiveMute() {
+        val state = _liveVoiceState.value
+        if (!state.isActive) return
+        val nextMuted = !state.isMuted
+        if (nextMuted) {
+            liveLoopDelayJob?.cancel()
+            _liveVoiceState.update {
+                it.copy(
+                    isMuted = true,
+                    micAmplitude = 0f,
+                    phase = if (it.phase == LiveVoicePhase.LISTENING) LiveVoicePhase.PAUSED else it.phase
+                )
+            }
+        } else {
+            _liveVoiceState.update { it.copy(isMuted = false, statusNotice = null) }
+            if (state.phase == LiveVoicePhase.PAUSED || state.phase == LiveVoicePhase.ERROR) {
+                resumeLiveListening()
+            }
+        }
+    }
+
+    fun resumeLiveListening() {
+        val state = _liveVoiceState.value
+        if (!state.isActive) return
+        if (state.phase == LiveVoicePhase.SPEAKING || state.phase == LiveVoicePhase.THINKING) {
+            interruptLiveTurn()
+            return
+        }
+        liveLoopDelayJob?.cancel()
+        _liveVoiceState.update {
+            it.copy(
+                isMuted = false,
+                phase = LiveVoicePhase.LISTENING,
+                liveTranscript = "",
+                statusNotice = null
+            )
+        }
+        _liveListenSignal.update { it + 1 }
+    }
+
+    fun interruptLiveTurn() {
+        val state = _liveVoiceState.value
+        if (!state.isActive) return
+        liveLoopDelayJob?.cancel()
+        liveVoiceJob?.cancel()
+        liveVoiceJob = null
+        synchronized(liveUtteranceLock) {
+            pendingLiveUtterances.clear()
+            currentLiveSessionToken++
+        }
+        liveStreamFinished = true
+        tts?.stop()
+        val nextPhase = if (state.isMuted) LiveVoicePhase.PAUSED else LiveVoicePhase.LISTENING
+        _liveVoiceState.update {
+            it.copy(
+                phase = nextPhase,
+                isSearchingWeb = false,
+                micAmplitude = 0f,
+                liveTranscript = "",
+                statusNotice = null
+            )
+        }
+        if (nextPhase == LiveVoicePhase.LISTENING) {
+            _liveListenSignal.update { it + 1 }
+        }
+    }
+
+    fun pauseLiveSession() {
+        val state = _liveVoiceState.value
+        if (!state.isActive) return
+        liveLoopDelayJob?.cancel()
+        liveVoiceJob?.cancel()
+        synchronized(liveUtteranceLock) {
+            pendingLiveUtterances.clear()
+            currentLiveSessionToken++
+        }
+        liveStreamFinished = true
+        tts?.stop()
+        _liveVoiceState.update {
+            it.copy(
+                phase = LiveVoicePhase.PAUSED,
+                micAmplitude = 0f,
+                isSearchingWeb = false
+            )
+        }
+    }
+
+    fun updateLiveVoiceSettings(settings: LiveVoiceSettings) {
+        _liveVoiceState.update { it.copy(settings = settings) }
+    }
+
+    fun submitLiveVoiceTurn(rawSpokenText: String) {
+        val spoken = rawSpokenText.trim()
+        if (spoken.isBlank()) {
+            onLiveRecognizerError(null, keepListening = false)
+            return
+        }
+        if (!_liveVoiceState.value.isActive) return
+
+        liveLoopDelayJob?.cancel()
+        liveVoiceJob?.cancel()
+        tts?.stop()
+
+        val turnToken: Long
+        synchronized(liveUtteranceLock) {
+            pendingLiveUtterances.clear()
+            currentLiveSessionToken++
+            turnToken = currentLiveSessionToken
+        }
+        liveStreamFinished = false
+
+        val provider = _activeProvider.value
+        val modelId = _activeModelId.value
+        val prefs = preferences.value
+        val isTemp = _isTemporaryChat.value
+        val userTurnId = UUID.randomUUID().toString()
+
+        _liveVoiceState.update { state ->
+            state.copy(
+                phase = LiveVoicePhase.THINKING,
+                micAmplitude = 0f,
+                liveTranscript = spoken,
+                aiCaptionText = "",
+                statusNotice = null,
+                isSearchingWeb = false,
+                recentTurns = (state.recentTurns + LiveVoiceTurn(userTurnId, "user", spoken)).takeLast(8)
+            )
+        }
+
+        liveVoiceJob = viewModelScope.launch {
+            val convId = if (isTemp) {
+                TEMP_CONVERSATION_ID
+            } else {
+                _activeConversationId.value ?: UUID.randomUUID().toString().also { newId ->
+                    repository.createOrGetConversation(
+                        id = newId,
+                        title = spoken.take(44),
+                        providerId = provider,
+                        modelId = modelId
+                    )
+                    _activeConversationId.value = newId
+                    messageObserverJob?.cancel()
+                    messageObserverJob = viewModelScope.launch {
+                        repository.observeMessages(newId).collectLatest { list ->
+                            _activeMessages.value = list
+                        }
+                    }
+                }
+            }
+
+            val userMsg = MessageEntity(
+                id = userTurnId,
+                conversationId = convId,
+                role = "user",
+                content = spoken,
+                providerId = provider.id,
+                modelId = modelId
+            )
+            persistOrUpdateMessage(userMsg, isTemp)
+
+            val historyBefore = getSessionMessagesOnce(convId, isTemp)
+            val historyLimit = if (prefs.memoryEnabled) 16 else 10
+            val turns = buildList {
+                historyBefore.dropLast(1)
+                    .filter { !it.isError && it.content.isNotBlank() }
+                    .takeLast(historyLimit)
+                    .forEach { msg -> add(ChatTurnMessage(msg.role, msg.content)) }
+                add(ChatTurnMessage("user", spoken))
+            }
+
+            val conv = if (isTemp) null else repository.getConversation(convId)
+            val voiceDirective = buildString {
+                append("\n\n[Live Voice Conversation Mode]\n")
+                append("The user is speaking to you live via voice. Respond naturally in clear, concise, conversational sentences suitable for listening aloud. ")
+                append("Avoid dense markdown tables, excessive formatting symbols, or long raw code blocks unless specifically requested.")
+            }
+            val systemPrompt = buildSystemPrompt(
+                langCode = prefs.languageCode,
+                prefs = prefs,
+                toolId = conv?.toolId,
+                isTempChat = isTemp
+            ) + voiceDirective
+
+            val config = AiRequestConfig(
+                providerId = provider,
+                modelId = modelId,
+                systemPrompt = systemPrompt,
+                temperature = prefs.temperature,
+                maxTokens = prefs.maxTokens.coerceAtMost(2048),
+                stream = true,
+                deepThinking = false,
+                webSearch = prefs.webSearchEnabled
+            )
+
+            val isArabicSession = SpeechMarkdownSanitizer.containsArabic(spoken) || prefs.languageCode == "ar"
+            val chunker = LiveSpeechChunker(isArabicFallback = isArabicSession)
+            var isFirstAudioChunk = true
+            var fullText = ""
+            var finalModel = modelId
+            var finalCitations: List<WebCitation> = emptyList()
+            var finalSearchHtml = ""
+            var errorMessage: String? = null
+
+            try {
+                repository.orchestrator.streamChat(turns, config).collect { event ->
+                    when (event) {
+                        is AiStreamEvent.SearchingWeb -> {
+                            _liveVoiceState.update { it.copy(isSearchingWeb = true) }
+                        }
+                        is AiStreamEvent.Delta -> {
+                            _liveVoiceState.update {
+                                it.copy(
+                                    isSearchingWeb = false,
+                                    aiCaptionText = event.text
+                                )
+                            }
+                            val readyChunks = chunker.pushDelta(event.text)
+                            readyChunks.forEach { sentence ->
+                                if (enqueueLiveSpeechChunk(sentence, isArabicSession, turnToken, isFirstAudioChunk)) {
+                                    isFirstAudioChunk = false
+                                }
+                            }
+                        }
+                        is AiStreamEvent.Complete -> {
+                            fullText = event.fullText
+                            finalModel = event.modelUsed
+                            finalCitations = event.citations
+                            finalSearchHtml = event.searchSuggestionsHtml
+                            _liveVoiceState.update {
+                                it.copy(
+                                    isSearchingWeb = false,
+                                    aiCaptionText = fullText
+                                )
+                            }
+                        }
+                        is AiStreamEvent.Error -> {
+                            errorMessage = event.message
+                        }
+                    }
+                }
+
+                if (errorMessage != null) {
+                    liveStreamFinished = true
+                    _liveVoiceState.update {
+                        it.copy(
+                            phase = LiveVoicePhase.ERROR,
+                            isSearchingWeb = false,
+                            statusNotice = errorMessage
+                        )
+                    }
+                } else if (fullText.isNotBlank()) {
+                    val tailChunks = chunker.flushRemaining(fullText)
+                    tailChunks.forEach { tail ->
+                        if (enqueueLiveSpeechChunk(tail, isArabicSession, turnToken, isFirstAudioChunk)) {
+                            isFirstAudioChunk = false
+                        }
+                    }
+                    liveStreamFinished = true
+
+                    val savedId = saveAssistantReply(
+                        convId = convId,
+                        content = fullText,
+                        provider = provider,
+                        modelId = finalModel,
+                        citationsJson = WebCitationsCodec.encode(finalCitations),
+                        searchSuggestionsHtml = finalSearchHtml,
+                        isTemp = isTemp
+                    )
+                    _liveVoiceState.update { state ->
+                        state.copy(
+                            recentTurns = (state.recentTurns + LiveVoiceTurn(savedId, "assistant", fullText)).takeLast(8)
+                        )
+                    }
+                    scheduleMemoryExtraction(spoken, fullText, provider, finalModel)
+
+                    val hasQueuedAudio = synchronized(liveUtteranceLock) { pendingLiveUtterances.isNotEmpty() }
+                    if (!hasQueuedAudio) {
+                        if (!ttsReady) {
+                            val isArabicPref = preferences.value.languageCode == "ar"
+                            val notice = if (isArabicPref) {
+                                "محرك النطق غير جاهز — يمكنك متابعة القراءة من الشاشة."
+                            } else {
+                                "Voice output unavailable — reading captions."
+                            }
+                            _liveVoiceState.update {
+                                it.copy(phase = LiveVoicePhase.PAUSED, micAmplitude = 0f, statusNotice = notice)
+                            }
+                        } else {
+                            transitionAfterLiveSpeechCompleted(turnToken)
+                        }
+                    }
+                } else {
+                    liveStreamFinished = true
+                    transitionAfterLiveSpeechCompleted(turnToken)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                liveStreamFinished = true
+                _liveVoiceState.update {
+                    it.copy(
+                        phase = LiveVoicePhase.ERROR,
+                        isSearchingWeb = false,
+                        statusNotice = e.localizedMessage ?: "Live voice failed."
+                    )
+                }
+            }
+        }
+    }
+
+    private fun enqueueLiveSpeechChunk(
+        spokenChunk: String,
+        isArabicHint: Boolean,
+        sessionToken: Long,
+        flushQueue: Boolean
+    ): Boolean {
+        if (!ttsReady || tts == null || spokenChunk.isBlank()) return false
+        if (!_liveVoiceState.value.isActive || sessionToken != currentLiveSessionToken) return false
+
+        val settings = _liveVoiceState.value.settings
+        val persona = VoicePersona.fromId(settings.personaId)
+        val useArabic = SpeechMarkdownSanitizer.containsArabic(spokenChunk) || isArabicHint
+        val locale = if (useArabic) Locale("ar") else Locale.US
+        val langResult = tts?.setLanguage(locale) ?: TextToSpeech.LANG_NOT_SUPPORTED
+        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+            tts?.setLanguage(Locale.getDefault())
+        }
+        tts?.setPitch(persona.pitch.coerceIn(0.6f, 1.5f))
+        tts?.setSpeechRate((settings.speechRate * persona.rateMultiplier).coerceIn(0.6f, 1.8f))
+
+        val uttId = synchronized(liveUtteranceLock) {
+            if (sessionToken != currentLiveSessionToken) return false
+            liveUtteranceSeq++
+            val id = "live_${sessionToken}_${liveUtteranceSeq}"
+            pendingLiveUtterances.add(id)
+            id
+        }
+
+        _liveVoiceState.update {
+            if (it.isActive && sessionToken == currentLiveSessionToken) {
+                it.copy(phase = LiveVoicePhase.SPEAKING)
+            } else it
+        }
+
+        val queueMode = if (flushQueue) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+        val status = tts?.speak(spokenChunk, queueMode, null, uttId) ?: TextToSpeech.ERROR
+        if (status == TextToSpeech.ERROR) {
+            synchronized(liveUtteranceLock) { pendingLiveUtterances.remove(uttId) }
+            return false
+        }
+        return true
+    }
+
+    private fun handleLiveUtteranceCompleted(utteranceId: String?) {
+        if (utteranceId == null || !utteranceId.startsWith("live_")) return
+        val token = currentLiveSessionToken
+        if (!utteranceId.startsWith("live_${token}_")) return
+
+        val allDone = synchronized(liveUtteranceLock) {
+            pendingLiveUtterances.remove(utteranceId)
+            pendingLiveUtterances.isEmpty() && liveStreamFinished
+        }
+        if (allDone && _liveVoiceState.value.isActive) {
+            transitionAfterLiveSpeechCompleted(token)
+        }
+    }
+
+    private fun transitionAfterLiveSpeechCompleted(sessionToken: Long) {
+        liveLoopDelayJob?.cancel()
+        liveLoopDelayJob = viewModelScope.launch {
+            val current = _liveVoiceState.value
+            if (!current.isActive || sessionToken != currentLiveSessionToken) return@launch
+            if (current.settings.autoListenLoop && !current.isMuted) {
+                // Short acoustic guard delay prevents device speaker echo from triggering mic
+                delay(380L)
+                val fresh = _liveVoiceState.value
+                if (fresh.isActive && sessionToken == currentLiveSessionToken && !fresh.isMuted &&
+                    (fresh.phase == LiveVoicePhase.SPEAKING || fresh.phase == LiveVoicePhase.THINKING)
+                ) {
+                    _liveVoiceState.update {
+                        it.copy(
+                            phase = LiveVoicePhase.LISTENING,
+                            liveTranscript = "",
+                            micAmplitude = 0f
+                        )
+                    }
+                    _liveListenSignal.update { it + 1 }
+                }
+            } else {
+                _liveVoiceState.update {
+                    it.copy(phase = LiveVoicePhase.PAUSED, micAmplitude = 0f)
+                }
+            }
+        }
     }
 
     fun bookmarkResponse(title: String, content: String, providerId: String, modelId: String, category: String) {
@@ -659,6 +2187,7 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
                 var err: String? = null
                 repository.orchestrator.streamChat(turn, config).collect { evt ->
                     when (evt) {
+                        is AiStreamEvent.SearchingWeb -> Unit
                         is AiStreamEvent.Delta -> _toolState.update { it.copy(isLoading = false, outputText = evt.text) }
                         is AiStreamEvent.Complete -> full = evt.fullText
                         is AiStreamEvent.Error -> err = evt.message
@@ -713,6 +2242,7 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
                             config
                         ).collect { evt ->
                             when (evt) {
+                                is AiStreamEvent.SearchingWeb -> Unit
                                 is AiStreamEvent.Delta -> updateArenaSlot(index) {
                                     it.copy(isLoading = false, responseText = evt.text)
                                 }
@@ -764,66 +2294,42 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
 
     suspend fun exportJsonBackup(): String = repository.exportAllDataAsJson()
 
-    private fun defaultChatSystemPrompt(langCode: String): String {
-        val langHint = if (langCode == "ar") {
-            "Reply in the user's language. For Arabic, write clear, natural Modern Standard Arabic unless the user writes in a dialect, then match them lightly."
-        } else {
-            "Reply in the user's language and match their tone."
+    private fun buildSystemPrompt(
+        langCode: String,
+        prefs: UserPreferences,
+        toolId: String?,
+        isTempChat: Boolean,
+        overridePrompt: String? = null
+    ): String {
+        val base = overridePrompt
+            ?: toolId?.let { id -> AiToolType.entries.firstOrNull { it.id == id }?.systemPrompt }
+            ?: defaultChatSystemPrompt(langCode)
+        if (isTempChat) return base
+
+        return buildString {
+            append(base)
+            if (prefs.customInstructions.isNotBlank()) {
+                append("\n\n[User Custom Instructions]\n")
+                append(prefs.customInstructions.trim())
+            }
+            if (prefs.memoryEnabled) {
+                val memories = UserMemoryCodec.decode(prefs.memoryItemsJson)
+                if (memories.isNotEmpty()) {
+                    append("\n\n[Remembered User Context — apply naturally when relevant without repeating verbatim unless asked]\n")
+                    memories.takeLast(15).forEach { item ->
+                        append("- ").append(item.fact).append('\n')
+                    }
+                }
+            }
         }
-        return """
-            You are Nex AI, a refined, accurate and thoughtful assistant. $langHint
-            Write like a sharp, warm expert talking to a friend: lead with the answer, keep paragraphs short, sound natural and confident, never robotic.
+    }
 
-            YOU decide the shape of each reply from what the user actually asked. Never use a fixed template.
-            - Greeting, thanks or small talk: one or two friendly sentences. Nothing else.
-            - Simple factual question: the answer in 1-3 sentences.
-            - Explanation or description of something concrete: an illustrated article (see below).
-            - How-to or procedure: a :::steps block.
-            - Comparison between options: a Markdown table, then one line with your recommendation.
-            - Code: complete working code in a fenced block with the language tag, then a brief explanation of the key parts.
-            - Decision or advice: the recommendation first, then the main reasons.
+    private fun defaultChatSystemPrompt(langCode: String): String {
+        val langHint = if (langCode == "ar") "Respond naturally in Arabic when the user writes in Arabic, or match the user's language." else "Respond clearly and helpfully using clean Markdown formatting when appropriate."
+        return "You are Nex AI, a refined, accurate, and thoughtful intelligent assistant. $langHint"
+    }
 
-            ILLUSTRATE AUTOMATICALLY. When the user asks you to explain, describe or teach something concrete (places, landmarks, nature, animals, science, history, health, devices, food, culture, people, how things work), add real pictures on your own, without being asked. Typical layout of a longer answer:
-            1. A :::image hero right after a 2-3 sentence introduction.
-            2. ## headings (each starting with one fitting emoji), followed by short text.
-            3. Where a section lists several items, use :::topics (a thumbnail beside each item) instead of plain bullets. Use :::gallery for up to 3 small side-by-side pictures.
-            4. A :::tip or :::warning when it helps, then a short ## conclusion, then :::followups.
-            Use at most 6 pictures in total. Do NOT add pictures for greetings, code, math, opinions, advice, feelings, translation, writing tasks, or short answers, and never for abstract ideas that cannot be photographed.
-
-            Rich blocks. Each block starts with :::name alone on a line and ends with ::: alone on a line.
-            :::image
-            query: Rayleigh scattering
-            alt: sunlight blue sky atmosphere diagram
-            caption: short caption in the user's language
-            :::
-            :::topics
-            - 🏥 **Medicine**: one or two sentences. | image: radiologist CT scan
-            - 🎓 **Education**: one or two sentences. | image: students computer classroom
-            :::
-            :::gallery
-            - African lion | the lion
-            - Bengal tiger | the tiger
-            :::
-            :::steps
-            1. **Short title**: one or two sentences.
-            2. **Short title**: one or two sentences.
-            :::
-            :::cards
-            - 🔍 **Title**: one short sentence.
-            - 🧠 **Title**: one short sentence.
-            :::
-            :::tip
-            A short helpful tip.
-            :::
-            :::followups
-            A specific question the user would likely ask next
-            Another specific next question
-            :::
-            Picture rules: every query is in English and names something concrete that can be photographed. Prefer the exact name of the subject as a Wikipedia article title (Eiffel Tower, African lion, Rayleigh scattering, Magnetic resonance imaging). In :::image give an alt with 3-6 descriptive words as a fallback. Never use vague words such as concept, AI or technology alone. Put the image block where it fits the narrative, like an illustrated article.
-            Also available: :::note for side information, :::warning for risks. :::cards is for 2-6 parallel items without pictures. Add :::followups as the very last thing, with 2-3 short questions written from the user's point of view, only after a substantive answer; omit it for greetings, thanks and one-line answers.
-
-            Style: at most one relevant emoji at the start of a heading, topic or card title, and only for educational or casual topics. Use none for code, technical, medical, legal or serious topics. Never wrap the whole reply in a code fence.
-            Supported Markdown: ## headings, **bold**, *italic*, `inline code`, fenced code, tables, bullet and numbered lists, > quotes, [links](https://example.com) and --- separators. HTML and LaTeX are not rendered, so write formulas in plain text. Do not open with filler such as "Sure!" or "Great question", and do not end with generic offers like "let me know if you need more". Be honest when you are unsure instead of guessing.
-        """.trimIndent()
+    private companion object {
+        const val TEMP_CONVERSATION_ID = "__temporary_chat__"
     }
 }

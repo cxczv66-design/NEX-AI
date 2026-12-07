@@ -3,6 +3,7 @@ package com.example.ai
 import android.graphics.Bitmap
 import com.example.data.security.ApiKeyVault
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 
 class AiOrchestrator(
     private val apiKeyVault: ApiKeyVault,
@@ -34,7 +35,41 @@ class AiOrchestrator(
         val apiKey = apiKeyVault.getApiKey(config.providerId)
         val adapter = adapterFor(config.providerId)
             ?: return firebaseGeminiAdapter.streamChat(history, config)
-        return adapter.streamChat(apiKey, history, config)
+
+        val latest = history.lastOrNull()
+        val detectedUrls = latest?.let { WebUrlExtractor.extractUrls(it.content, maxUrls = 2) }.orEmpty()
+        val needsClientWebContext = latest != null && (
+            detectedUrls.isNotEmpty() ||
+                (config.webSearch && config.providerId != AiProviderId.PERPLEXITY)
+            )
+        if (!needsClientWebContext) {
+            return adapter.streamChat(apiKey, history, config)
+        }
+
+        return flow {
+            emit(AiStreamEvent.SearchingWeb(WebUrlExtractor.stripUrls(latest!!.content).take(80)))
+            val webCtx = WebSearchAndReaderService.prepareWebContext(
+                userPrompt = latest.content,
+                includeWebSearch = config.webSearch && config.providerId != AiProviderId.PERPLEXITY
+            )
+            val groundedHistory = if (webCtx.promptBlock.isNotBlank()) {
+                history.dropLast(1) + latest.copy(
+                    content = "${latest.content}\n\n${webCtx.promptBlock}"
+                )
+            } else history
+
+            adapter.streamChat(apiKey, groundedHistory, config).collect { evt ->
+                when (evt) {
+                    is AiStreamEvent.Delta -> emit(
+                        evt.copy(citations = WebCitationsCodec.deduplicate(webCtx.citations + evt.citations))
+                    )
+                    is AiStreamEvent.Complete -> emit(
+                        evt.copy(citations = WebCitationsCodec.deduplicate(webCtx.citations + evt.citations))
+                    )
+                    else -> emit(evt)
+                }
+            }
+        }
     }
 
     suspend fun generateImage(

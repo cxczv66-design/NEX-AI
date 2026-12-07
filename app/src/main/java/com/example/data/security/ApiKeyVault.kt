@@ -18,6 +18,13 @@ import javax.crypto.spec.GCMParameterSpec
 class ApiKeyVault(context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val vaultLock = Any()
+
+    @Volatile
+    private var _corruptedProviders: Set<AiProviderId> = emptySet()
+
+    val corruptedProviders: Set<AiProviderId>
+        get() = _corruptedProviders
 
     private fun getOrCreateSecretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -39,43 +46,77 @@ class ApiKeyVault(context: Context) {
     }
 
     fun saveApiKey(providerId: AiProviderId, apiKey: String) {
-        val trimmed = apiKey.trim()
-        if (trimmed.isEmpty()) {
+        val sanitized = apiKey.replace("\r", "").replace("\n", "").trim()
+        if (sanitized.isEmpty()) {
             removeApiKey(providerId)
             return
         }
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
-        val iv = cipher.iv
-        val encrypted = cipher.doFinal(trimmed.toByteArray(Charsets.UTF_8))
-        val encoded = Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
-            Base64.encodeToString(encrypted, Base64.NO_WRAP)
-        prefs.edit().putString(keyPref(providerId), encoded).commit()
+        synchronized(vaultLock) {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+            val iv = cipher.iv
+            val encrypted = cipher.doFinal(sanitized.toByteArray(Charsets.UTF_8))
+            val encoded = Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
+                Base64.encodeToString(encrypted, Base64.NO_WRAP)
+            prefs.edit().putString(keyPref(providerId), encoded).commit()
+            _corruptedProviders = _corruptedProviders - providerId
+        }
     }
 
     fun getApiKey(providerId: AiProviderId): String {
-        val raw = prefs.getString(keyPref(providerId), null) ?: return ""
+        val raw = synchronized(vaultLock) { prefs.getString(keyPref(providerId), null) } ?: return ""
+        if (raw.isBlank()) return ""
         return try {
             val parts = raw.split(":")
-            if (parts.size != 2) return ""
+            if (parts.size != 2) {
+                markCorrupted(providerId)
+                return ""
+            }
             val iv = Base64.decode(parts[0], Base64.NO_WRAP)
             val cipherText = Base64.decode(parts[1], Base64.NO_WRAP)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(128, iv))
-            String(cipher.doFinal(cipherText), Charsets.UTF_8)
+            val decrypted = synchronized(vaultLock) {
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(128, iv))
+                String(cipher.doFinal(cipherText), Charsets.UTF_8)
+            }
+            _corruptedProviders = _corruptedProviders - providerId
+            decrypted.replace("\r", "").replace("\n", "").trim()
         } catch (_: Exception) {
+            // Keystore key invalidated (e.g. restored backup on new device or security reset)
+            markCorrupted(providerId)
             ""
+        }
+    }
+
+    private fun markCorrupted(providerId: AiProviderId) {
+        synchronized(vaultLock) {
+            _corruptedProviders = _corruptedProviders + providerId
+        }
+    }
+
+    fun acknowledgeCorruptedKeys() {
+        synchronized(vaultLock) {
+            _corruptedProviders.forEach { provider ->
+                prefs.edit().remove(keyPref(provider)).apply()
+            }
+            _corruptedProviders = emptySet()
         }
     }
 
     fun hasApiKey(providerId: AiProviderId): Boolean = getApiKey(providerId).isNotBlank()
 
     fun removeApiKey(providerId: AiProviderId) {
-        prefs.edit().remove(keyPref(providerId)).commit()
+        synchronized(vaultLock) {
+            prefs.edit().remove(keyPref(providerId)).commit()
+            _corruptedProviders = _corruptedProviders - providerId
+        }
     }
 
     fun clearAllKeys() {
-        prefs.edit().clear().commit()
+        synchronized(vaultLock) {
+            prefs.edit().clear().commit()
+            _corruptedProviders = emptySet()
+        }
     }
 
     private fun keyPref(providerId: AiProviderId) = "enc_key_${providerId.id}"

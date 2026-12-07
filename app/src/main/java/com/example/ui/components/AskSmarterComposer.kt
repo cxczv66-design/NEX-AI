@@ -39,6 +39,9 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -82,7 +85,12 @@ fun AskSmarterComposer(
     attachments: List<AiAttachment> = emptyList(),
     onRemoveAttachment: (String) -> Unit = {},
     isListening: Boolean = false,
-    isSending: Boolean = false
+    isSending: Boolean = false,
+    onStop: () -> Unit = {},
+    isDeepThinking: Boolean = false,
+    onToggleDeepThinking: (() -> Unit)? = null,
+    isWebSearch: Boolean = false,
+    onToggleWebSearch: (() -> Unit)? = null
 ) {
     val strings = LocalAppStrings.current
     val nexColors = LocalNexColors.current
@@ -147,22 +155,100 @@ fun AskSmarterComposer(
                         color = nexColors.textPrimary
                     )
                 }
-                Surface(
-                    onClick = onUpgradeClick,
-                    shape = RoundedCornerShape(12.dp),
-                    color = NexUpgradeOrange.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, NexUpgradeOrange.copy(alpha = 0.45f)),
-                    modifier = Modifier.testTag("composer_upgrade_btn")
+                Row(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .padding(start = 8.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = strings.upgrade,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = NexUpgradeOrange,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                    )
+                    if (onToggleWebSearch != null) {
+                        val webAccent = Color(0xFF38BDF8)
+                        Surface(
+                            onClick = onToggleWebSearch,
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isWebSearch) webAccent.copy(alpha = 0.20f) else Color(0x22FFFFFF),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isWebSearch) webAccent.copy(alpha = 0.78f) else nexColors.glassBorderSubtle
+                            ),
+                            modifier = Modifier.testTag("composer_web_search_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Public,
+                                    contentDescription = strings.webSearchLabel,
+                                    tint = if (isWebSearch) webAccent else nexColors.textSecondary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = strings.webSearchLabel,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (isWebSearch) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = if (isWebSearch) webAccent else nexColors.textSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    if (onToggleDeepThinking != null) {
+                        Surface(
+                            onClick = onToggleDeepThinking,
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isDeepThinking) NexWarmGold.copy(alpha = 0.22f) else Color(0x22FFFFFF),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isDeepThinking) NexWarmGold.copy(alpha = 0.72f) else nexColors.glassBorderSubtle
+                            ),
+                            modifier = Modifier.testTag("composer_deep_think_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Psychology,
+                                    contentDescription = strings.deepThinkLabel,
+                                    tint = if (isDeepThinking) NexWarmGold else nexColors.textSecondary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = strings.deepThinkLabel,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (isDeepThinking) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = if (isDeepThinking) NexWarmGold else nexColors.textSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        onClick = onUpgradeClick,
+                        shape = RoundedCornerShape(12.dp),
+                        color = NexUpgradeOrange.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, NexUpgradeOrange.copy(alpha = 0.45f)),
+                        modifier = Modifier.testTag("composer_upgrade_btn")
+                    ) {
+                        Text(
+                            text = strings.upgrade,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = NexUpgradeOrange,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
 
@@ -343,17 +429,23 @@ fun AskSmarterComposer(
                         }
                     }
 
-                    // High-gloss 3D Spherical Molten Orange Send Button
-                    val sendBrush = if (sendReady) {
-                        Brush.radialGradient(
+                    // High-gloss 3D Spherical Molten Orange Send / Stop Button
+                    val actionBrush = when {
+                        isSending -> Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFFFF8A73),
+                                Color(0xFFD93F2B),
+                                Color(0xFF8C1D13)
+                            )
+                        )
+                        sendReady -> Brush.radialGradient(
                             colors = listOf(
                                 Color(0xFFFFBE73),
                                 Color(0xFFF2822E),
                                 Color(0xFFB34410)
                             )
                         )
-                    } else {
-                        Brush.radialGradient(
+                        else -> Brush.radialGradient(
                             colors = listOf(
                                 Color(0xFF9C5E32),
                                 Color(0xFF5A3118)
@@ -361,9 +453,10 @@ fun AskSmarterComposer(
                         )
                     }
 
+                    val actionEnabled = isSending || sendReady
                     Surface(
-                        onClick = onSend,
-                        enabled = sendReady,
+                        onClick = if (isSending) onStop else onSend,
+                        enabled = actionEnabled,
                         interactionSource = sendInteraction,
                         modifier = Modifier
                             .graphicsLayer {
@@ -372,7 +465,7 @@ fun AskSmarterComposer(
                             }
                             .minimumInteractiveComponentSize()
                             .size(44.dp)
-                            .testTag("composer_send_btn"),
+                            .testTag(if (isSending) "composer_stop_btn" else "composer_send_btn"),
                         shape = CircleShape,
                         color = Color.Transparent,
                         border = BorderStroke(
@@ -387,14 +480,14 @@ fun AskSmarterComposer(
                     ) {
                         Box(
                             modifier = Modifier
-                                .background(sendBrush, CircleShape)
+                                .background(actionBrush, CircleShape)
                                 .border(0.5.dp, Color.White.copy(alpha = 0.25f), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = strings.send,
-                                tint = Color.White.copy(alpha = if (sendReady) 1f else 0.72f),
+                                imageVector = if (isSending) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = if (isSending) strings.stopGenerating else strings.send,
+                                tint = Color.White.copy(alpha = if (actionEnabled) 1f else 0.72f),
                                 modifier = Modifier.size(19.dp)
                             )
                         }

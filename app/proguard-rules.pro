@@ -36,3 +36,17 @@
 -keep class * extends androidx.room.RoomDatabase
 -keep @androidx.room.Entity class *
 -dontwarn androidx.room.paging.**
+
+# Firebase AI Logic & App Check
+-keep class com.google.firebase.ai.** { *; }
+-keep class com.google.firebase.appcheck.** { *; }
+-dontwarn com.google.firebase.ai.**
+
+# Nex AI pure Kotlin & local serialization data classes
+-keep class com.example.ai.** { *; }
+-keep class com.example.data.local.** { *; }
+
+# Coroutines & JVM checks
+-dontwarn kotlinx.coroutines.debug.**
+-dontwarn java.lang.instrument.**
+

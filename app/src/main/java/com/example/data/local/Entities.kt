@@ -40,6 +40,11 @@ data class MessageEntity(
     val generatedImagePaths: String = "", // pipe-delimited local cached image paths
     val feedback: Int = 0, // 0 none, 1 liked, -1 disliked
     val isError: Boolean = false,
+    val versionsJson: String = "",
+    val activeVersionIndex: Int = 0,
+    val reasoningText: String = "",
+    val citationsJson: String = "",
+    val searchSuggestionsHtml: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )
 

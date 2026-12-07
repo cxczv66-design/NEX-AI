@@ -100,6 +100,9 @@ fun DashboardScreen(
     onOpenProvidersSettings: () -> Unit,
     onOpenModelArena: () -> Unit,
     onOpenProfile: () -> Unit,
+    onToggleDeepThinking: () -> Unit = {},
+    onToggleWebSearch: () -> Unit = {},
+    onOpenLiveVoice: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -192,6 +195,25 @@ fun DashboardScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Surface(
+                                onClick = onOpenLiveVoice,
+                                shape = CircleShape,
+                                color = NexWarmGold.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, NexWarmGold.copy(alpha = 0.72f)),
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .testTag("dashboard_live_voice_btn")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GraphicEq,
+                                        contentDescription = strings.liveVoiceTitle,
+                                        tint = NexWarmGold,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                            }
+
                             Surface(
                                 onClick = onOpenModelSelector,
                                 shape = CircleShape,
@@ -480,7 +502,13 @@ fun DashboardScreen(
                                         subtitle = tool.subtitle(strings.isArabic),
                                         icon = icon,
                                         badgeColor = color,
-                                        onClick = { onOpenTool(tool) }
+                                        onClick = {
+                                            if (tool == AiToolType.VOICE_ASSISTANT) {
+                                                onOpenLiveVoice()
+                                            } else {
+                                                onOpenTool(tool)
+                                            }
+                                        }
                                     )
                                 }
                                 AssistantQuickRow(
@@ -510,6 +538,10 @@ fun DashboardScreen(
                 attachments = pendingAttachments,
                 onRemoveAttachment = onRemoveAttachment,
                 isListening = isListening,
+                isDeepThinking = preferences.deepThinkingEnabled,
+                onToggleDeepThinking = onToggleDeepThinking,
+                isWebSearch = preferences.webSearchEnabled,
+                onToggleWebSearch = onToggleWebSearch,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
             )
         }

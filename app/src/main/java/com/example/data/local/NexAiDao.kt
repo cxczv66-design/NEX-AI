@@ -55,6 +55,9 @@ interface NexAiDao {
     @Query("DELETE FROM messages WHERE conversationId = :conversationId AND createdAt >= :fromTimestamp")
     suspend fun deleteMessagesFrom(conversationId: String, fromTimestamp: Long)
 
+    @Query("DELETE FROM messages WHERE conversationId = :conversationId AND createdAt > :afterTimestamp")
+    suspend fun deleteMessagesAfter(conversationId: String, afterTimestamp: Long)
+
     // Provider Configs
     @Query("SELECT * FROM provider_configs")
     fun observeProviderConfigs(): Flow<List<ProviderConfigEntity>>

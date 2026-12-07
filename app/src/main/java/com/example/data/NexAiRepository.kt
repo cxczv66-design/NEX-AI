@@ -7,6 +7,7 @@ import com.example.ai.AiProviderId
 import com.example.ai.AiProviderRegistry
 import com.example.ai.ConnectionStatus
 import com.example.ai.ConnectionTestResult
+import com.example.ai.UserMemoryCodec
 import com.example.data.local.ArenaSessionEntity
 import com.example.data.local.ConversationEntity
 import com.example.data.local.MessageEntity
@@ -91,6 +92,9 @@ class NexAiRepository(private val context: Context) {
 
     suspend fun deleteMessagesFrom(conversationId: String, fromTimestamp: Long) =
         dao.deleteMessagesFrom(conversationId, fromTimestamp)
+
+    suspend fun deleteMessagesAfter(conversationId: String, afterTimestamp: Long) =
+        dao.deleteMessagesAfter(conversationId, afterTimestamp)
 
     suspend fun saveResponseBookmark(
         title: String,
@@ -278,6 +282,13 @@ class NexAiRepository(private val context: Context) {
         root.put("app", "Nex AI")
         root.put("exportedAt", System.currentTimeMillis())
         root.put("profile", JSONObject().put("name", prefs.userName).put("language", prefs.languageCode))
+        root.put("customInstructions", prefs.customInstructions)
+        root.put(
+            "memories",
+            JSONArray().apply {
+                UserMemoryCodec.decode(prefs.memoryItemsJson).forEach { put(it.fact) }
+            }
+        )
         val convArr = JSONArray()
         conversations.forEach { conv ->
             val msgs = dao.getMessagesOnce(conv.id)

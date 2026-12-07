@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -87,7 +88,9 @@ fun ProvidersSettingsScreen(
     onSetEnabled: (AiProviderId, Boolean) -> Unit,
     onSelectModel: (AiProviderId, String, Boolean) -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    vaultRecoveryProviders: List<String> = emptyList(),
+    onDismissVaultWarning: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val nexColors = LocalNexColors.current
@@ -114,6 +117,40 @@ fun ProvidersSettingsScreen(
                 Column {
                     Text(strings.aiProviders, style = MaterialTheme.typography.titleLarge, color = nexColors.textPrimary)
                     Text(strings.apiProvidersSubtitle, style = MaterialTheme.typography.bodySmall, color = nexColors.textSecondary)
+                }
+            }
+
+            if (vaultRecoveryProviders.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = NexWarning.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, NexWarning.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 4.dp)
+                        .testTag("vault_recovery_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = NexWarning,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = strings.vaultRecoveryNotice + vaultRecoveryProviders.joinToString(", "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = nexColors.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        androidx.compose.material3.TextButton(onClick = onDismissVaultWarning) {
+                            Text(strings.cancelAction, color = NexWarmGold)
+                        }
+                    }
                 }
             }
 
