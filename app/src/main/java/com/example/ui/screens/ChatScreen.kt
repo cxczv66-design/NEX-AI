@@ -96,6 +96,7 @@ import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassCircleButton
 import com.example.ui.components.MarkdownRenderer
 import com.example.ui.components.ReplyActionChips
+import com.example.ui.components.plainReplyText
 import com.example.ui.components.NexAiBotAvatar
 import com.example.ui.components.ProviderLogoBadge
 import com.example.ui.localization.LocalAppStrings
@@ -374,15 +375,16 @@ fun ChatScreen(
                                 isSpeaking = speakingMessageId == msg.id,
                                 isCopied = copiedMessageId == msg.id,
                                 onCopy = {
-                                    clipboard.setText(AnnotatedString(msg.content))
+                                    clipboard.setText(AnnotatedString(plainReplyText(msg.content)))
                                     copiedMessageId = msg.id
                                 },
                                 onLike = { onFeedback(msg.id, if (msg.feedback == 1) 0 else 1) },
                                 onDislike = { onFeedback(msg.id, if (msg.feedback == -1) 0 else -1) },
-                                onSpeak = { onSpeakToggle(msg.id, msg.content) },
+                                onSpeak = { onSpeakToggle(msg.id, plainReplyText(msg.content)) },
                                 onRegenerate = { onRegenerate(msg) },
                                 onBookmark = { onBookmark(msg) },
-                                onImageClick = { zoomedImagePath = it }
+                                onImageClick = { zoomedImagePath = it },
+                                onFollowUp = if (msg.id == messages.lastOrNull()?.id && !msg.isError && !isSending) onQuickReply else null
                             )
                             if (msg.id == messages.lastOrNull()?.id && !msg.isError && !isSending && streamingText == null) {
                                 ReplyActionChips(
@@ -757,7 +759,8 @@ private fun AssistantBubbleItem(
     onSpeak: () -> Unit,
     onRegenerate: (() -> Unit)?,
     onBookmark: (() -> Unit)?,
-    onImageClick: (String) -> Unit
+    onImageClick: (String) -> Unit,
+    onFollowUp: ((String) -> Unit)? = null
 ) {
     val strings = LocalAppStrings.current
     val nexColors = LocalNexColors.current
@@ -826,7 +829,7 @@ private fun AssistantBubbleItem(
                             )
                         }
 
-                        MarkdownRenderer(markdown = content)
+                        MarkdownRenderer(markdown = content, onFollowUp = onFollowUp)
 
                         if (generatedImagePath.isNotBlank()) {
                             val paths = generatedImagePath.split("|").filter { it.isNotBlank() }
