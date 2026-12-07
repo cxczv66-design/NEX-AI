@@ -28,6 +28,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +63,7 @@ private sealed interface MarkdownBlock {
     data class Cards(val items: List<String>) : MarkdownBlock
     data class Callout(val kind: String, val body: String) : MarkdownBlock
     data class FollowUps(val items: List<String>) : MarkdownBlock
+    data class Photo(val query: String, val caption: String, val closed: Boolean) : MarkdownBlock
     data class CodeBlock(val language: String, val code: String) : MarkdownBlock
     data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
 }
@@ -77,7 +79,8 @@ fun plainReplyText(markdown: String): String {
         val t = line.trim()
         if (t.startsWith(":::")) {
             val name = t.removePrefix(":::").trim().lowercase().split(" ").first()
-            skipping = name == "followups" || name == "follow-ups" || name == "suggestions"
+            skipping = name == "followups" || name == "follow-ups" || name == "suggestions" ||
+                name == "image" || name == "photo"
             continue
         }
         if (!skipping) out.add(line)
@@ -186,6 +189,13 @@ private fun RenderBlocks(blocks: List<MarkdownBlock>, onFollowUp: ((String) -> U
             is MarkdownBlock.Callout -> CalloutBox(block.kind, block.body, onFollowUp)
             is MarkdownBlock.FollowUps -> {
                 if (onFollowUp != null) FollowUpList(block.items, onFollowUp)
+            }
+            is MarkdownBlock.Photo -> {
+                if (block.closed) {
+                    key(block.query) { ReplyImageCard(block.query, block.caption) }
+                } else {
+                    ReplyImagePlaceholder()
+                }
             }
         }
     }
@@ -464,7 +474,8 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
                 inner.add(lines[i])
                 i++
             }
-            if (i < lines.size) i++ // consume closing marker
+            val closed = i < lines.size
+            if (closed) i++ // consume closing marker
             val body = inner.joinToString("\n")
             when (name) {
                 "steps" -> blocks.add(MarkdownBlock.Steps(parseListItems(body)))
@@ -473,6 +484,21 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
                     blocks.add(MarkdownBlock.FollowUps(parseListItems(body)))
                 "tip", "note", "info", "warning", "danger", "important", "success" ->
                     blocks.add(MarkdownBlock.Callout(name, body))
+                "image", "photo" -> {
+                    var query = ""
+                    var caption = ""
+                    for (rawLine in inner) {
+                        val t = rawLine.trim()
+                        val idx = t.indexOf(':')
+                        if (idx <= 0) continue
+                        val value = t.substring(idx + 1).trim()
+                        when (t.substring(0, idx).trim().lowercase()) {
+                            "query", "q", "search" -> query = value
+                            "caption", "title" -> caption = value
+                        }
+                    }
+                    if (query.isNotBlank()) blocks.add(MarkdownBlock.Photo(query, caption, closed))
+                }
                 else -> blocks.addAll(parseMarkdownBlocks(body))
             }
             continue
