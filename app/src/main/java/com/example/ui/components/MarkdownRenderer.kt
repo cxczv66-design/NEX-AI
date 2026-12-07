@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -53,6 +54,23 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalNexColors
 import com.example.ui.theme.NexWarmGold
 
+private data class TopicItem(val text: String, val query: String)
+private data class GalleryItem(val query: String, val caption: String)
+
+private val HEADING_PALETTE_DARK = listOf(
+    Color(0xFF7FB8FF), Color(0xFFC3A1FF), Color(0xFF6FE0B1),
+    Color(0xFFFFB86B), Color(0xFF63DDE3), Color(0xFFFF8FB5)
+)
+private val HEADING_PALETTE_LIGHT = listOf(
+    Color(0xFF1F6FD6), Color(0xFF7A45D6), Color(0xFF12915F),
+    Color(0xFFC96A00), Color(0xFF0E8E96), Color(0xFFD1366F)
+)
+
+private fun paletteColor(index: Int, dark: Boolean): Color {
+    val palette = if (dark) HEADING_PALETTE_DARK else HEADING_PALETTE_LIGHT
+    return palette[index % palette.size]
+}
+
 private sealed interface MarkdownBlock {
     data class Paragraph(val text: String) : MarkdownBlock
     data class Heading(val level: Int, val text: String) : MarkdownBlock
@@ -63,7 +81,9 @@ private sealed interface MarkdownBlock {
     data class Cards(val items: List<String>) : MarkdownBlock
     data class Callout(val kind: String, val body: String) : MarkdownBlock
     data class FollowUps(val items: List<String>) : MarkdownBlock
-    data class Photo(val query: String, val caption: String, val closed: Boolean) : MarkdownBlock
+    data class Photo(val query: String, val alt: String, val caption: String, val closed: Boolean) : MarkdownBlock
+    data class Topics(val items: List<TopicItem>, val closed: Boolean) : MarkdownBlock
+    data class Gallery(val items: List<GalleryItem>, val closed: Boolean) : MarkdownBlock
     data class CodeBlock(val language: String, val code: String) : MarkdownBlock
     data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
 }
@@ -80,10 +100,10 @@ fun plainReplyText(markdown: String): String {
         if (t.startsWith(":::")) {
             val name = t.removePrefix(":::").trim().lowercase().split(" ").first()
             skipping = name == "followups" || name == "follow-ups" || name == "suggestions" ||
-                name == "image" || name == "photo"
+                name == "image" || name == "photo" || name == "gallery"
             continue
         }
-        if (!skipping) out.add(line)
+        if (!skipping) out.add(line.replace(Regex("\\s*\\|\\s*image:.*$", RegexOption.IGNORE_CASE), ""))
     }
     return out.joinToString("\n").trim()
 }
@@ -116,23 +136,26 @@ fun MarkdownRenderer(
 @Composable
 private fun RenderBlocks(blocks: List<MarkdownBlock>, onFollowUp: ((String) -> Unit)?) {
     val nexColors = LocalNexColors.current
+    var headingCount = 0
     blocks.forEach { block ->
         when (block) {
             is MarkdownBlock.Heading -> {
                 val size = when (block.level) {
-                    1 -> 22.sp
-                    2 -> 19.sp
+                    1 -> 23.sp
+                    2 -> 20.sp
                     else -> 17.sp
                 }
+                val headingColor = paletteColor(headingCount, nexColors.isDark)
+                headingCount++
                 Text(
                     text = parseInlineStyles(block.text, nexColors.warmAccent),
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontSize = size,
-                        lineHeight = (size.value + 8f).sp,
-                        fontWeight = FontWeight.Bold
+                        lineHeight = (size.value + 9f).sp,
+                        fontWeight = FontWeight.ExtraBold
                     ),
-                    color = nexColors.textPrimary,
-                    modifier = Modifier.padding(top = 6.dp)
+                    color = headingColor,
+                    modifier = Modifier.padding(top = 10.dp)
                 )
             }
             is MarkdownBlock.Paragraph -> {
@@ -192,11 +215,13 @@ private fun RenderBlocks(blocks: List<MarkdownBlock>, onFollowUp: ((String) -> U
             }
             is MarkdownBlock.Photo -> {
                 if (block.closed) {
-                    key(block.query) { ReplyImageCard(block.query, block.caption) }
+                    key(block.query) { ReplyImageCard(block.query, block.alt, block.caption) }
                 } else {
                     ReplyImagePlaceholder()
                 }
             }
+            is MarkdownBlock.Topics -> TopicsList(block.items, block.closed)
+            is MarkdownBlock.Gallery -> GalleryRow(block.items, block.closed)
         }
     }
 }
@@ -207,63 +232,173 @@ private fun StepsCard(items: List<String>) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .border(1.dp, nexColors.glassBorderSubtle, RoundedCornerShape(16.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .border(1.dp, nexColors.glassBorderSubtle, RoundedCornerShape(18.dp))
+            .padding(horizontal = 14.dp, vertical = 16.dp)
     ) {
         items.forEachIndexed { index, item ->
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(nexColors.warmAccent.copy(alpha = 0.18f)),
-                    contentAlignment = Alignment.Center
+            val color = paletteColor(index, nexColors.isDark)
+            val isLast = index == items.lastIndex
+            Row(
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = "${index + 1}",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = nexColors.warmAccent
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(color.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "${index + 1}",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = color
+                        )
+                    }
+                    if (!isLast) {
+                        Box(
+                            modifier = Modifier
+                                .width(2.dp)
+                                .weight(1f)
+                                .background(color.copy(alpha = 0.30f))
+                        )
+                    }
                 }
                 Text(
                     text = parseInlineStyles(item, nexColors.warmAccent),
                     style = chatBodyStyle(),
                     color = nexColors.textPrimary,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(bottom = if (isLast) 0.dp else 16.dp)
                 )
             }
         }
     }
 }
 
+/** Splits a leading emoji (a first token without letters or digits) from the rest of a card line. */
+private fun splitLeadingIcon(item: String): Pair<String, String> {
+    val first = item.substringBefore(' ')
+    val hasSpace = item.contains(' ')
+    val isIcon = hasSpace && first.length in 1..6 &&
+        first.none { it.isLetterOrDigit() || it == '*' || it == '`' || it == '[' || it == '#' }
+    return if (isIcon) first to item.substringAfter(' ').trim() else "" to item
+}
+
 @Composable
 private fun CardsGrid(items: List<String>) {
     val nexColors = LocalNexColors.current
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        items.chunked(2).forEach { pair ->
+        items.chunked(2).forEachIndexed { rowIndex, pair ->
             Row(
                 modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                pair.forEach { item ->
+                pair.forEachIndexed { colIndex, item ->
+                    val color = paletteColor(rowIndex * 2 + colIndex, nexColors.isDark)
+                    val (icon, rest) = splitLeadingIcon(item)
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(16.dp))
-                            .border(1.dp, nexColors.glassBorderSubtle, RoundedCornerShape(16.dp))
-                            .padding(12.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(color.copy(alpha = 0.07f))
+                            .border(1.dp, color.copy(alpha = 0.40f), RoundedCornerShape(18.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        if (icon.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(color.copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(text = icon, style = chatBodyStyle().copy(fontSize = 19.sp))
+                            }
+                        }
                         Text(
-                            text = parseInlineStyles(item, nexColors.warmAccent),
+                            text = parseInlineStyles(rest, nexColors.warmAccent),
                             style = chatBodyStyle().copy(fontSize = 15.sp, lineHeight = 23.sp),
                             color = nexColors.textPrimary
                         )
                     }
                 }
                 if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+/** Text with a small illustration beside it, one row per topic. */
+@Composable
+private fun TopicsList(items: List<TopicItem>, loadImages: Boolean) {
+    val nexColors = LocalNexColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        items.forEachIndexed { index, item ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (loadImages && item.query.isNotBlank()) {
+                    key(item.query) {
+                        ReplyThumb(query = item.query, alt = "", modifier = Modifier.size(96.dp))
+                    }
+                }
+                Text(
+                    text = parseInlineStyles(item.text, nexColors.warmAccent),
+                    style = chatBodyStyle().copy(fontSize = 15.sp, lineHeight = 24.sp),
+                    color = nexColors.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (index < items.lastIndex) {
+                HorizontalDivider(color = nexColors.glassBorderSubtle)
+            }
+        }
+    }
+}
+
+/** A row of up to three square thumbnails with short captions. */
+@Composable
+private fun GalleryRow(items: List<GalleryItem>, loadImages: Boolean) {
+    val nexColors = LocalNexColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items.take(3).forEach { item ->
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (loadImages) {
+                    key(item.query) {
+                        ReplyThumb(
+                            query = item.query,
+                            alt = "",
+                            modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+                        )
+                    }
+                } else {
+                    ReplyImagePlaceholder(aspect = 1f)
+                }
+                if (item.caption.isNotBlank()) {
+                    Text(
+                        text = item.caption,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = nexColors.textSecondary,
+                        maxLines = 2
+                    )
+                }
             }
         }
     }
@@ -419,6 +554,29 @@ private fun MarkdownTableCard(headers: List<String>, rows: List<List<String>>) {
     }
 }
 
+private fun parseTopics(body: String): List<TopicItem> = parseListItems(body).map { raw ->
+    val bar = raw.lastIndexOf('|')
+    if (bar >= 0) {
+        val tail = raw.substring(bar + 1).trim()
+        if (tail.lowercase().startsWith("image:")) {
+            TopicItem(raw.substring(0, bar).trim(), tail.substring(6).trim())
+        } else {
+            TopicItem(raw, "")
+        }
+    } else {
+        TopicItem(raw, "")
+    }
+}
+
+private fun parseGallery(body: String): List<GalleryItem> = parseListItems(body).map { raw ->
+    val bar = raw.indexOf('|')
+    if (bar >= 0) {
+        GalleryItem(raw.substring(0, bar).trim(), raw.substring(bar + 1).trim())
+    } else {
+        GalleryItem(raw.trim(), "")
+    }
+}
+
 private fun parseListItems(body: String): List<String> {
     val items = mutableListOf<String>()
     val itemRegex = Regex("^(?:\\d+[.)]|[-*•+])\\s+(.+)$")
@@ -486,6 +644,7 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
                     blocks.add(MarkdownBlock.Callout(name, body))
                 "image", "photo" -> {
                     var query = ""
+                    var alt = ""
                     var caption = ""
                     for (rawLine in inner) {
                         val t = rawLine.trim()
@@ -494,11 +653,14 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
                         val value = t.substring(idx + 1).trim()
                         when (t.substring(0, idx).trim().lowercase()) {
                             "query", "q", "search" -> query = value
+                            "alt", "fallback" -> alt = value
                             "caption", "title" -> caption = value
                         }
                     }
-                    if (query.isNotBlank()) blocks.add(MarkdownBlock.Photo(query, caption, closed))
+                    if (query.isNotBlank()) blocks.add(MarkdownBlock.Photo(query, alt, caption, closed))
                 }
+                "topics" -> blocks.add(MarkdownBlock.Topics(parseTopics(body), closed))
+                "gallery" -> blocks.add(MarkdownBlock.Gallery(parseGallery(body), closed))
                 else -> blocks.addAll(parseMarkdownBlocks(body))
             }
             continue
