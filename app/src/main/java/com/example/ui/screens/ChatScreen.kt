@@ -386,41 +386,15 @@ fun ChatScreen(
 
                     if (streamingText != null) {
                         item(key = "streaming_bubble") {
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.Top,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                NexAiBotAvatar(size = 36.dp, isThinking = true)
-                                Surface(
-                                    modifier = Modifier.weight(1f, fill = false),
-                                    shape = RoundedCornerShape(topStart = 6.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 22.dp),
-                                    color = Color.Transparent,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        Brush.linearGradient(
-                                            colors = listOf(
-                                                NexWarmGold.copy(alpha = 0.65f),
-                                                Color.White.copy(alpha = 0.16f)
-                                            )
-                                        )
-                                    )
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .background(
-                                                Brush.linearGradient(
-                                                    colors = listOf(Color(0xAA2E190D), Color(0x961D1008))
-                                                )
-                                            )
-                                            .padding(14.dp)
-                                    ) {
-                                        if (streamingText.isBlank()) {
-                                            ThinkingPulseRow(label = strings.thinkingLabel)
-                                        } else {
-                                            MarkdownRenderer(markdown = streamingText)
-                                        }
-                                    }
+                                NexAiBotAvatar(size = 26.dp, isThinking = true)
+                                if (streamingText.isBlank()) {
+                                    ThinkingPulseRow(label = strings.thinkingLabel)
+                                } else {
+                                    MarkdownRenderer(markdown = streamingText)
                                 }
                             }
                         }
@@ -807,25 +781,19 @@ private fun AssistantBubbleItem(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (isError) {
+                            Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(bubbleBrush)
+                                .padding(12.dp)
+                        } else Modifier
+                    ),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                NexAiBotAvatar(size = 36.dp)
-
-                Surface(
-                    modifier = Modifier.weight(1f, fill = false),
-                    shape = bubbleShape,
-                    color = Color.Transparent,
-                    border = BorderStroke(1.dp, bubbleBorder)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .background(bubbleBrush)
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
                         // Subtle Provider & Model Header Badge inside AI Bubble
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -894,22 +862,19 @@ private fun AssistantBubbleItem(
                                 }
                             }
                         }
-                    }
-                }
             }
 
-            // Sleek Frosted Pill Action Bar directly beneath AI bubble
+            // Action bar directly beneath the plain AI reply
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 46.dp),
+                    .padding(start = 0.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = if (nexColors.isDark) Color(0x4D1E130D) else Color(0xD8FFFFFF),
-                    border = BorderStroke(0.8.dp, nexColors.glassBorderSubtle)
+                    color = Color.Transparent
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
