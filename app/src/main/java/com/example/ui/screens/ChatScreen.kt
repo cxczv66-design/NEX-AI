@@ -95,6 +95,7 @@ import com.example.ui.components.ChatAmbientBackground
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassCircleButton
 import com.example.ui.components.MarkdownRenderer
+import com.example.ui.components.ReplyActionChips
 import com.example.ui.components.NexAiBotAvatar
 import com.example.ui.components.ProviderLogoBadge
 import com.example.ui.localization.LocalAppStrings
@@ -138,6 +139,7 @@ fun ChatScreen(
     onRegenerate: (MessageEntity) -> Unit,
     onSpeakToggle: (String, String) -> Unit,
     onBookmark: (MessageEntity) -> Unit,
+    onQuickReply: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -360,6 +362,7 @@ fun ChatScreen(
                                 attachmentSummary = msg.attachmentSummary
                             )
                         } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             AssistantBubbleItem(
                                 messageId = msg.id,
                                 content = msg.content,
@@ -381,6 +384,13 @@ fun ChatScreen(
                                 onBookmark = { onBookmark(msg) },
                                 onImageClick = { zoomedImagePath = it }
                             )
+                            if (msg.id == messages.lastOrNull()?.id && !msg.isError && !isSending && streamingText == null) {
+                                ReplyActionChips(
+                                    replyText = msg.content,
+                                    onPick = onQuickReply
+                                )
+                            }
+                            }
                         }
                     }
 
