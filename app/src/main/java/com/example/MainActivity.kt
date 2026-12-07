@@ -399,6 +399,7 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
                                     onOpenModelArena = { navigateTo(NexRoute.ModelArena) },
                                     onFeedback = viewModel::setMessageFeedback,
                                     onRegenerate = viewModel::regenerateResponse,
+                                    onQuickReply = { text -> viewModel.sendChatMessage(text) },
                                     onSpeakToggle = viewModel::toggleSpeakMessage,
                                     onBookmark = { msg ->
                                         viewModel.bookmarkResponse(
