@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -26,6 +28,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +40,7 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -54,90 +58,258 @@ private sealed interface MarkdownBlock {
     data class Bullet(val text: String, val index: String? = null, val level: Int = 0) : MarkdownBlock
     data class Quote(val text: String) : MarkdownBlock
     object Divider : MarkdownBlock
+    data class Steps(val items: List<String>) : MarkdownBlock
+    data class Cards(val items: List<String>) : MarkdownBlock
+    data class Callout(val kind: String, val body: String) : MarkdownBlock
+    data class FollowUps(val items: List<String>) : MarkdownBlock
     data class CodeBlock(val language: String, val code: String) : MarkdownBlock
     data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
 }
 
+/**
+ * Reply text without the :::directive markers and without the follow-up suggestions,
+ * for copying and text-to-speech.
+ */
+fun plainReplyText(markdown: String): String {
+    val out = mutableListOf<String>()
+    var skipping = false
+    for (line in markdown.replace("\r\n", "\n").split("\n")) {
+        val t = line.trim()
+        if (t.startsWith(":::")) {
+            val name = t.removePrefix(":::").trim().lowercase().split(" ").first()
+            skipping = name == "followups" || name == "follow-ups" || name == "suggestions"
+            continue
+        }
+        if (!skipping) out.add(line)
+    }
+    return out.joinToString("\n").trim()
+}
+
+/** Body text style tuned for comfortable chat reading (16sp / 26sp, like modern chat apps). */
+@Composable
+private fun chatBodyStyle(): TextStyle =
+    MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 26.sp)
+
+/**
+ * Renders a model reply. Besides standard Markdown, the model may emit directive blocks
+ * (:::steps, :::cards, :::tip, :::followups ...) which are drawn as rich components.
+ * [onFollowUp] is only passed for the latest reply; without it follow-up blocks stay hidden.
+ */
 @Composable
 fun MarkdownRenderer(
     markdown: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onFollowUp: ((String) -> Unit)? = null
 ) {
-    val blocks = parseMarkdownBlocks(markdown)
-    val nexColors = LocalNexColors.current
+    val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
 
     SelectionContainer(modifier = modifier) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            blocks.forEach { block ->
-                when (block) {
-                    is MarkdownBlock.Heading -> {
-                        val size = when (block.level) {
-                            1 -> 18.sp
-                            2 -> 16.sp
-                            else -> 15.sp
-                        }
-                        Text(
-                            text = parseInlineStyles(block.text, nexColors.warmAccent),
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = size,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = nexColors.textPrimary
-                        )
-                    }
-                    is MarkdownBlock.Paragraph -> {
-                        Text(
-                            text = parseInlineStyles(block.text, nexColors.warmAccent),
-                            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 24.sp),
-                            color = nexColors.textPrimary
-                        )
-                    }
-                    is MarkdownBlock.Bullet -> {
-                        Row(modifier = Modifier.fillMaxWidth().padding(start = (block.level * 16).dp)) {
-                            Text(
-                                text = block.index ?: if (block.level > 0) "◦" else "•",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                color = nexColors.warmAccent,
-                                modifier = Modifier.padding(end = 8.dp)
-                            )
-                            Text(
-                                text = parseInlineStyles(block.text, nexColors.warmAccent),
-                                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 24.sp),
-                                color = nexColors.textPrimary
-                            )
-                        }
-                    }
-                    is MarkdownBlock.Quote -> {
-                        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-                            Box(
-                                modifier = Modifier
-                                    .width(3.dp)
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(nexColors.warmAccent)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = parseInlineStyles(block.text, nexColors.warmAccent),
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    lineHeight = 24.sp,
-                                    fontStyle = FontStyle.Italic
-                                ),
-                                color = nexColors.textSecondary
-                            )
-                        }
-                    }
-                    is MarkdownBlock.Divider -> {
-                        HorizontalDivider(color = nexColors.glassBorderSubtle)
-                    }
-                    is MarkdownBlock.CodeBlock -> {
-                        CodeBlockCard(language = block.language, code = block.code)
-                    }
-                    is MarkdownBlock.TableBlock -> {
-                        MarkdownTableCard(headers = block.headers, rows = block.rows)
-                    }
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            RenderBlocks(blocks, onFollowUp)
+        }
+    }
+}
+
+@Composable
+private fun RenderBlocks(blocks: List<MarkdownBlock>, onFollowUp: ((String) -> Unit)?) {
+    val nexColors = LocalNexColors.current
+    blocks.forEach { block ->
+        when (block) {
+            is MarkdownBlock.Heading -> {
+                val size = when (block.level) {
+                    1 -> 22.sp
+                    2 -> 19.sp
+                    else -> 17.sp
+                }
+                Text(
+                    text = parseInlineStyles(block.text, nexColors.warmAccent),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = size,
+                        lineHeight = (size.value + 8f).sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = nexColors.textPrimary,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+            is MarkdownBlock.Paragraph -> {
+                Text(
+                    text = parseInlineStyles(block.text, nexColors.warmAccent),
+                    style = chatBodyStyle(),
+                    color = nexColors.textPrimary
+                )
+            }
+            is MarkdownBlock.Bullet -> {
+                Row(modifier = Modifier.fillMaxWidth().padding(start = (block.level * 16).dp)) {
+                    Text(
+                        text = block.index ?: if (block.level > 0) "◦" else "•",
+                        style = chatBodyStyle().copy(fontWeight = FontWeight.Bold),
+                        color = nexColors.textSecondary,
+                        modifier = Modifier.padding(end = 10.dp)
+                    )
+                    Text(
+                        text = parseInlineStyles(block.text, nexColors.warmAccent),
+                        style = chatBodyStyle(),
+                        color = nexColors.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
+            is MarkdownBlock.Quote -> {
+                Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(nexColors.glassBorderSubtle)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = parseInlineStyles(block.text, nexColors.warmAccent),
+                        style = chatBodyStyle(),
+                        color = nexColors.textSecondary
+                    )
+                }
+            }
+            is MarkdownBlock.Divider -> {
+                HorizontalDivider(color = nexColors.glassBorderSubtle)
+            }
+            is MarkdownBlock.CodeBlock -> {
+                CodeBlockCard(language = block.language, code = block.code)
+            }
+            is MarkdownBlock.TableBlock -> {
+                MarkdownTableCard(headers = block.headers, rows = block.rows)
+            }
+            is MarkdownBlock.Steps -> StepsCard(block.items)
+            is MarkdownBlock.Cards -> CardsGrid(block.items)
+            is MarkdownBlock.Callout -> CalloutBox(block.kind, block.body, onFollowUp)
+            is MarkdownBlock.FollowUps -> {
+                if (onFollowUp != null) FollowUpList(block.items, onFollowUp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepsCard(items: List<String>) {
+    val nexColors = LocalNexColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .border(1.dp, nexColors.glassBorderSubtle, RoundedCornerShape(16.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        items.forEachIndexed { index, item ->
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(nexColors.warmAccent.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "${index + 1}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = nexColors.warmAccent
+                    )
+                }
+                Text(
+                    text = parseInlineStyles(item, nexColors.warmAccent),
+                    style = chatBodyStyle(),
+                    color = nexColors.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CardsGrid(items: List<String>) {
+    val nexColors = LocalNexColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        items.chunked(2).forEach { pair ->
+            Row(
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                pair.forEach { item ->
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(16.dp))
+                            .border(1.dp, nexColors.glassBorderSubtle, RoundedCornerShape(16.dp))
+                            .padding(12.dp)
+                    ) {
+                        Text(
+                            text = parseInlineStyles(item, nexColors.warmAccent),
+                            style = chatBodyStyle().copy(fontSize = 15.sp, lineHeight = 23.sp),
+                            color = nexColors.textPrimary
+                        )
+                    }
+                }
+                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalloutBox(kind: String, body: String, onFollowUp: ((String) -> Unit)?) {
+    val nexColors = LocalNexColors.current
+    val (icon, tint) = when (kind) {
+        "tip" -> "💡" to Color(0xFFE0A93B)
+        "warning", "danger", "important" -> "⚠️" to Color(0xFFE5654F)
+        "success" -> "✅" to Color(0xFF3DBE7A)
+        else -> "📝" to nexColors.warmAccent
+    }
+    val inner = remember(body) { parseMarkdownBlocks(body) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(tint.copy(alpha = 0.12f))
+            .border(1.dp, tint.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(text = icon, style = chatBodyStyle())
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            RenderBlocks(inner, onFollowUp)
+        }
+    }
+}
+
+@Composable
+private fun FollowUpList(items: List<String>, onPick: (String) -> Unit) {
+    val nexColors = LocalNexColors.current
+    val arabic = items.any { line -> line.any { it in '\u0600'..'\u06FF' } }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = if (arabic) "اقتراحات للمتابعة" else "Suggested follow-ups",
+            style = MaterialTheme.typography.labelMedium,
+            color = nexColors.textSecondary
+        )
+        items.take(4).forEach { question ->
+            Text(
+                text = question,
+                style = chatBodyStyle().copy(fontSize = 15.sp, lineHeight = 22.sp),
+                color = nexColors.textPrimary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .border(1.dp, nexColors.glassBorderSubtle, RoundedCornerShape(14.dp))
+                    .clickable { onPick(question) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+            )
         }
     }
 }
@@ -237,6 +409,24 @@ private fun MarkdownTableCard(headers: List<String>, rows: List<List<String>>) {
     }
 }
 
+private fun parseListItems(body: String): List<String> {
+    val items = mutableListOf<String>()
+    val itemRegex = Regex("^(?:\\d+[.)]|[-*•+])\\s+(.+)$")
+    for (raw in body.split("\n")) {
+        val t = raw.trim()
+        if (t.isEmpty()) continue
+        val m = itemRegex.find(t)
+        if (m != null) {
+            items.add(m.groupValues[1])
+        } else if (items.isNotEmpty()) {
+            items[items.size - 1] = items[items.size - 1] + " " + t
+        } else {
+            items.add(t)
+        }
+    }
+    return items
+}
+
 private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
     val lines = raw.replace("\r\n", "\n").split("\n")
     val blocks = mutableListOf<MarkdownBlock>()
@@ -261,6 +451,30 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
             }
             if (i < lines.size) i++
             blocks.add(MarkdownBlock.CodeBlock(lang, codeLines.joinToString("\n")))
+            continue
+        }
+
+        // Directive blocks: :::steps / :::cards / :::tip / :::followups ... :::
+        if (trimmed.startsWith(":::")) {
+            val name = trimmed.removePrefix(":::").trim().lowercase().split(" ").first()
+            i++
+            if (name.isEmpty()) continue // stray closing marker
+            val inner = mutableListOf<String>()
+            while (i < lines.size && lines[i].trim() != ":::") {
+                inner.add(lines[i])
+                i++
+            }
+            if (i < lines.size) i++ // consume closing marker
+            val body = inner.joinToString("\n")
+            when (name) {
+                "steps" -> blocks.add(MarkdownBlock.Steps(parseListItems(body)))
+                "cards" -> blocks.add(MarkdownBlock.Cards(parseListItems(body)))
+                "followups", "follow-ups", "suggestions" ->
+                    blocks.add(MarkdownBlock.FollowUps(parseListItems(body)))
+                "tip", "note", "info", "warning", "danger", "important", "success" ->
+                    blocks.add(MarkdownBlock.Callout(name, body))
+                else -> blocks.addAll(parseMarkdownBlocks(body))
+            }
             continue
         }
 
@@ -330,7 +544,7 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
             val next = lines[i].trim()
             if (next.isEmpty() || next.startsWith("```") || next.startsWith("#") ||
                 next.startsWith("- ") || next.startsWith("* ") || next.startsWith("+ ") ||
-                next.startsWith("|") || next.startsWith(">") ||
+                next.startsWith("|") || next.startsWith(">") || next.startsWith(":::") ||
                 next.matches(Regex("^([-*_])\\1{2,}$")) ||
                 next.matches(Regex("^\\d+\\.\\s+.*"))
             ) {
@@ -372,7 +586,7 @@ private fun parseInlineStyles(text: String, accent: Color): AnnotatedString = bu
                 append(token.substring(url.length))
             }
             token.startsWith("**") && token.endsWith("**") -> {
-                withStyle(SpanStyle(fontWeight = FontWeight.ExtraBold, color = accent)) {
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
                     append(token.removeSurrounding("**"))
                 }
             }
