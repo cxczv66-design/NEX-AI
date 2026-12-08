@@ -36,6 +36,9 @@ interface NexAiDao {
     @Query("DELETE FROM conversations")
     suspend fun clearAllConversations()
 
+    @Query("DELETE FROM conversations WHERE updatedAt < :cutoffTimestamp")
+    suspend fun deleteConversationsOlderThan(cutoffTimestamp: Long)
+
     // Messages
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY createdAt ASC")
     fun observeMessages(conversationId: String): Flow<List<MessageEntity>>
@@ -78,6 +81,9 @@ interface NexAiDao {
     @Query("DELETE FROM saved_responses WHERE id = :id")
     suspend fun deleteSavedResponse(id: String)
 
+    @Query("DELETE FROM saved_responses")
+    suspend fun clearAllSavedResponses()
+
     // Arena Sessions
     @Query("SELECT * FROM arena_sessions ORDER BY createdAt DESC")
     fun observeArenaSessions(): Flow<List<ArenaSessionEntity>>
@@ -87,4 +93,7 @@ interface NexAiDao {
 
     @Query("DELETE FROM arena_sessions WHERE id = :id")
     suspend fun deleteArenaSession(id: String)
+
+    @Query("DELETE FROM arena_sessions")
+    suspend fun clearAllArenaSessions()
 }

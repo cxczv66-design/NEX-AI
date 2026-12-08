@@ -196,6 +196,18 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
         viewModelScope.launch {
             repository.ensureDefaultProviderConfigs()
             refreshKeyAvailability()
+            val initialPrefs = repository.preferencesFlow.first()
+            if (initialPrefs.autoDeleteDays > 0) {
+                val cutoff = System.currentTimeMillis() - initialPrefs.autoDeleteDays * 86_400_000L
+                repository.deleteConversationsOlderThan(cutoff)
+            }
+            val syncedPersona = when (initialPrefs.voiceStyle.lowercase()) {
+                "warm" -> VoicePersona.EMBER
+                "clear" -> VoicePersona.SOL
+                "crisp" -> VoicePersona.NOVA
+                else -> VoicePersona.SOL
+            }
+            _liveVoiceState.update { it.copy(settings = it.settings.copy(personaId = syncedPersona.id)) }
             preferences.collectLatest { prefs ->
                 if (_activeConversationId.value == null && _activeMessages.value.isEmpty()) {
                     _activeProvider.value = AiProviderId.fromId(prefs.defaultProviderId)
@@ -340,6 +352,99 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
 
     fun setDarkTheme(isDark: Boolean) {
         viewModelScope.launch { repository.prefsRepo.setDarkTheme(isDark) }
+    }
+
+    fun setThemeMode(mode: String) {
+        viewModelScope.launch { repository.prefsRepo.setThemeMode(mode) }
+    }
+
+    fun setAccentColorId(id: String) {
+        viewModelScope.launch { repository.prefsRepo.setAccentColorId(id) }
+    }
+
+    fun setFontSizeScale(scale: String) {
+        viewModelScope.launch { repository.prefsRepo.setFontSizeScale(scale) }
+    }
+
+    fun setChatDensity(density: String) {
+        viewModelScope.launch { repository.prefsRepo.setChatDensity(density) }
+    }
+
+    fun setFontStyle(style: String) {
+        viewModelScope.launch { repository.prefsRepo.setFontStyle(style) }
+    }
+
+    fun setBubbleStyle(style: String) {
+        viewModelScope.launch { repository.prefsRepo.setBubbleStyle(style) }
+    }
+
+    fun setShowChatAvatars(show: Boolean) {
+        viewModelScope.launch { repository.prefsRepo.setShowChatAvatars(show) }
+    }
+
+    fun setBackgroundWaves(enabled: Boolean) {
+        viewModelScope.launch { repository.prefsRepo.setBackgroundWaves(enabled) }
+    }
+
+    fun setHighContrast(enabled: Boolean) {
+        viewModelScope.launch { repository.prefsRepo.setHighContrast(enabled) }
+    }
+
+    fun setReduceMotion(enabled: Boolean) {
+        viewModelScope.launch { repository.prefsRepo.setReduceMotion(enabled) }
+    }
+
+    fun setNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.prefsRepo.setNotificationsEnabled(enabled) }
+    }
+
+    fun setAiResponseMode(mode: String) {
+        viewModelScope.launch { repository.prefsRepo.setAiResponseMode(mode) }
+    }
+
+    fun setCodeFileToolsEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.prefsRepo.setCodeFileToolsEnabled(enabled) }
+    }
+
+    fun setVoiceStyle(style: String) {
+        viewModelScope.launch { repository.prefsRepo.setVoiceStyle(style) }
+        val persona = when (style.lowercase()) {
+            "warm" -> VoicePersona.EMBER
+            "clear" -> VoicePersona.SOL
+            "crisp" -> VoicePersona.NOVA
+            else -> VoicePersona.SOL
+        }
+        _liveVoiceState.update { it.copy(settings = it.settings.copy(personaId = persona.id)) }
+    }
+
+    fun setHapticFeedbackEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.prefsRepo.setHapticFeedbackEnabled(enabled) }
+    }
+
+    fun setAutoScrollChat(enabled: Boolean) {
+        viewModelScope.launch { repository.prefsRepo.setAutoScrollChat(enabled) }
+    }
+
+    fun setImproveModelEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.prefsRepo.setImproveModelEnabled(enabled) }
+    }
+
+    fun setAutoDeleteDays(days: Int) {
+        viewModelScope.launch {
+            repository.prefsRepo.setAutoDeleteDays(days)
+            if (days > 0) {
+                val cutoff = System.currentTimeMillis() - days * 86_400_000L
+                repository.deleteConversationsOlderThan(cutoff)
+            }
+        }
+    }
+
+    fun setAutoDetectLanguage(enabled: Boolean) {
+        viewModelScope.launch { repository.prefsRepo.setAutoDetectLanguage(enabled) }
+    }
+
+    fun setResponseLanguageMode(mode: String) {
+        viewModelScope.launch { repository.prefsRepo.setResponseLanguageMode(mode) }
     }
 
     fun setChatParams(temperature: Float, maxTokens: Int, stream: Boolean) {
@@ -541,7 +646,8 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
     fun sendChatMessage(
         rawPrompt: String,
         systemPromptOverride: String? = null,
-        toolId: String? = null
+        toolId: String? = null,
+        forceImageGeneration: Boolean = false
     ) {
         val attachments = _pendingAttachments.value
         val prompt = rawPrompt.trim()
@@ -551,7 +657,7 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
         val provider = _activeProvider.value
         val modelId = _activeModelId.value
         val prefs = preferences.value
-        val isTemp = _isTemporaryChat.value
+        val isTemp = _isTemporaryChat.value || !prefs.saveConversationHistory
 
         followUpJob?.cancel()
         _suggestedFollowUps.value = emptyList()
@@ -620,27 +726,44 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
                 overridePrompt = systemPromptOverride
             )
 
+            val effectiveTemp = when (prefs.aiResponseMode.lowercase()) {
+                "fast" -> minOf(prefs.temperature, 0.35f)
+                "creative" -> maxOf(prefs.temperature, 0.85f)
+                else -> prefs.temperature
+            }
+            val effectiveMaxTokens = when (prefs.aiResponseMode.lowercase()) {
+                "fast" -> minOf(prefs.maxTokens, 2048)
+                else -> prefs.maxTokens
+            }
             val config = AiRequestConfig(
                 providerId = provider,
                 modelId = modelId,
                 systemPrompt = resolvedSystemPrompt,
-                temperature = prefs.temperature,
-                maxTokens = prefs.maxTokens,
+                temperature = effectiveTemp,
+                maxTokens = effectiveMaxTokens,
                 stream = prefs.streamResponses,
                 deepThinking = prefs.deepThinkingEnabled,
                 webSearch = prefs.webSearchEnabled
             )
 
-            // Check if user selected an image generation model in chat
-            val isImageGenModel = AiProviderRegistry.defaultModelsFor(provider)
+            // Check if user selected an image generation model or toggled Create Image mode in composer
+            val isImageGenModel = forceImageGeneration || AiProviderRegistry.defaultModelsFor(provider)
                 .firstOrNull { it.id == modelId }?.supportsImageGen == true
             if (isImageGenModel) {
-                val res = repository.orchestrator.generateImage(provider, modelId, userMsg.content)
+                val targetImgModel = when {
+                    AiProviderRegistry.defaultModelsFor(provider).any { it.id == modelId && it.supportsImageGen } -> modelId
+                    provider == AiProviderId.OPENAI -> "dall-e-3"
+                    provider == AiProviderId.TOGETHER -> "black-forest-labs/FLUX.1-schnell-Free"
+                    else -> "gemini-nano-banana-2.1"
+                }
+                val imgProvider = if (provider == AiProviderId.OPENAI || provider == AiProviderId.TOGETHER) provider else AiProviderId.GEMINI
+                val refBmp = attachments.firstOrNull { it.isImage }?.let { AttachmentProcessor.decodeBase64ToBitmap(it.base64Data) }
+                val res = repository.orchestrator.generateImage(imgProvider, targetImgModel, userMsg.content, refBmp)
                 res.onSuccess { bmp ->
                     val path = AttachmentProcessor.saveBitmapToCache(getApplication(), bmp, "chat_gen")
-                    saveAssistantReply(convId, "Generated visual concept for: **${userMsg.content}**", provider, modelId, generatedPath = path, isTemp = isTemp)
+                    saveAssistantReply(convId, "Generated visual concept for: **${userMsg.content}**", imgProvider, targetImgModel, generatedPath = path, isTemp = isTemp)
                 }.onFailure { err ->
-                    saveAssistantReply(convId, err.localizedMessage ?: "Image generation failed.", provider, modelId, isError = true, isTemp = isTemp)
+                    saveAssistantReply(convId, err.localizedMessage ?: "Image generation failed.", imgProvider, targetImgModel, isError = true, isTemp = isTemp)
                 }
                 activeStreamingConversationId = null
                 activeStreamingIsTemporary = false
@@ -2294,6 +2417,52 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
 
     suspend fun exportJsonBackup(): String = repository.exportAllDataAsJson()
 
+    suspend fun buildSharedTranscriptText(conversationId: String): String {
+        val conv = repository.getConversation(conversationId)
+        val msgs = repository.getMessagesOnce(conversationId)
+        return buildString {
+            append(conv?.title ?: "Clon ai Chat").append("\n")
+            append("=".repeat(32)).append("\n\n")
+            msgs.forEach { msg ->
+                val who = if (msg.role == "user") "You" else "Clon ai (${msg.modelId})"
+                append(who).append(":\n").append(msg.content).append("\n\n")
+            }
+        }
+    }
+
+    fun computeCacheSizeLabel(): String {
+        val cacheDir = getApplication<Application>().cacheDir
+        var bytes = 0L
+        cacheDir?.walkTopDown()?.forEach { file ->
+            if (file.isFile) bytes += file.length()
+        }
+        val mb = bytes / (1024.0 * 1024.0)
+        return if (mb < 0.1) "0.1 MB" else String.format(Locale.US, "%.1f MB", mb)
+    }
+
+    fun clearAppCache(): String {
+        val cacheDir = getApplication<Application>().cacheDir
+        cacheDir?.listFiles()?.forEach { child ->
+            if (child.name != "datastore") {
+                child.deleteRecursively()
+            }
+        }
+        return computeCacheSizeLabel()
+    }
+
+    suspend fun deleteAllLocalDataAndResetProfile() {
+        stopCloudSync()
+        repository.clearAllLocalRecords()
+        runCatching {
+            java.io.File(getApplication<Application>().filesDir, "generated_images").deleteRecursively()
+        }
+        clearAppCache()
+        repository.prefsRepo.clearMemoryFacts()
+        repository.prefsRepo.setCustomInstructions("")
+        repository.prefsRepo.resetProfileToGuest()
+        startNewConversation()
+    }
+
     private fun buildSystemPrompt(
         langCode: String,
         prefs: UserPreferences,
@@ -2303,11 +2472,18 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
     ): String {
         val base = overridePrompt
             ?: toolId?.let { id -> AiToolType.entries.firstOrNull { it.id == id }?.systemPrompt }
-            ?: defaultChatSystemPrompt(langCode)
+            ?: defaultChatSystemPrompt(langCode, prefs)
         if (isTempChat) return base
 
         return buildString {
             append(base)
+            when (prefs.aiResponseMode.lowercase()) {
+                "fast" -> append("\nBe direct, concise, and prioritize fast readable answers.")
+                "creative" -> append("\nBe imaginative, expressive, and explore rich creative angles.")
+            }
+            if (prefs.codeFileToolsEnabled) {
+                append("\nWhen providing code, interactive HTML/SVG/CSS demos, CSV datasets, or Mermaid diagrams, wrap them cleanly in fenced code blocks.")
+            }
             if (prefs.customInstructions.isNotBlank()) {
                 append("\n\n[User Custom Instructions]\n")
                 append(prefs.customInstructions.trim())
@@ -2324,9 +2500,28 @@ class NexAiViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
-    private fun defaultChatSystemPrompt(langCode: String): String {
-        val langHint = if (langCode == "ar") "Respond naturally in Arabic when the user writes in Arabic, or match the user's language." else "Respond clearly and helpfully using clean Markdown formatting when appropriate."
-        return "You are Nex AI, a refined, accurate, and thoughtful intelligent assistant. $langHint"
+    private fun defaultChatSystemPrompt(langCode: String, prefs: UserPreferences = UserPreferences()): String {
+        val targetLang = when (prefs.responseLanguageMode.lowercase()) {
+            "en" -> "Always respond in English."
+            "ar" -> "Always respond in clear, natural Arabic."
+            "fr" -> "Always respond in natural French."
+            "es" -> "Always respond in natural Spanish."
+            "de" -> "Always respond in natural German."
+            "tr" -> "Always respond in natural Turkish."
+            else -> if (prefs.autoDetectLanguage) {
+                "Respond naturally in the same language as the user's message."
+            } else {
+                when (langCode.lowercase()) {
+                    "ar" -> "Respond naturally in Arabic."
+                    "fr" -> "Respond naturally in French."
+                    "es" -> "Respond naturally in Spanish."
+                    "de" -> "Respond naturally in German."
+                    "tr" -> "Respond naturally in Turkish."
+                    else -> "Respond clearly in English."
+                }
+            }
+        }
+        return "You are Clon ai, a refined, accurate, and thoughtful intelligent assistant. $targetLang Format answers cleanly with Markdown when helpful."
     }
 
     private companion object {

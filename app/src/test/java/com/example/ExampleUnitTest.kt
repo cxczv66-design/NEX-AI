@@ -18,6 +18,8 @@ import com.example.ai.WebCitationsCodec
 import com.example.ai.WebUrlExtractor
 import com.example.data.local.MessageEntity
 import com.example.data.local.MessageVersionsCodec
+import com.example.ui.localization.stringsForLanguage
+import com.example.ui.theme.AccentPreset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -321,5 +323,30 @@ class ExampleUnitTest {
 
         assertEquals(VoicePersona.EMBER, VoicePersona.fromId("ember"))
         assertEquals(VoicePersona.SOL, VoicePersona.fromId("unknown_id"))
+    }
+
+    @Test
+    fun accent_preset_resolves_all_presets_and_defaults_to_orange() {
+        assertEquals(AccentPreset.ORANGE, AccentPreset.fromId("orange"))
+        assertEquals(AccentPreset.AMBER, AccentPreset.fromId("amber"))
+        assertEquals(AccentPreset.GREEN, AccentPreset.fromId("green"))
+        assertEquals(AccentPreset.BLUE, AccentPreset.fromId("blue"))
+        assertEquals(AccentPreset.PLUM, AccentPreset.fromId("plum"))
+        assertEquals(AccentPreset.ORANGE, AccentPreset.fromId("nonexistent"))
+    }
+
+    @Test
+    fun localization_resolves_all_six_languages_without_blank_clon_strings() {
+        val codes = listOf("en", "ar", "fr", "es", "de", "tr")
+        codes.forEach { code ->
+            val s = stringsForLanguage(code)
+            assertEquals("Clon ai", s.brandName)
+            assertTrue("Missing hero greeting for $code", s.emptyHeroGreeting.isNotBlank())
+            assertTrue("Missing settings title for $code", s.settingsTitle.isNotBlank())
+            assertTrue("Missing camera label for $code", s.cameraMenuLabel.isNotBlank())
+            assertTrue("Missing log out label for $code", s.logOutLabel.isNotBlank())
+        }
+        assertTrue(stringsForLanguage("ar").isArabic)
+        assertFalse(stringsForLanguage("fr").isArabic)
     }
 }

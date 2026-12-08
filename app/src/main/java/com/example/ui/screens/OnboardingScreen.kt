@@ -1,21 +1,10 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.EaseInOutSine
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,62 +13,62 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.KeyboardDoubleArrowRight
+import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.example.R
-import com.example.ai.AiProviderId
-import com.example.ui.components.GlassCard
-import com.example.ui.components.OnboardingAmbientBackground
-import com.example.ui.components.ProviderLogoBadge
+import com.example.ui.components.ClonAiLogoMark
+import com.example.ui.components.ClonAiWordmark
+import com.example.ui.components.ClonWaveBackground
 import com.example.ui.localization.LocalAppStrings
-import com.example.ui.theme.NexEmberOrange
+import com.example.ui.theme.LocalNexColors
 import com.example.ui.theme.NexError
-import com.example.ui.theme.NexPurpleGlow
 import com.example.ui.theme.NexSuccess
-import com.example.ui.theme.NexWarmGold
+import com.example.ui.theme.PlayfairDisplayFontFamily
 import com.google.firebase.auth.FirebaseUser
-import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 @Composable
 fun OnboardingScreen(
@@ -87,461 +76,393 @@ fun OnboardingScreen(
     isAuthLoading: Boolean,
     authError: String?,
     onGoogleSignInClick: () -> Unit,
+    onEmailSignInClick: (String, String) -> Unit = { _, _ -> },
+    onEmailSignUpClick: (String, String, String) -> Unit = { _, _, _ -> },
+    onForgotPasswordClick: (String) -> Unit = {},
     onContinue: () -> Unit
 ) {
     val strings = LocalAppStrings.current
-    val scope = rememberCoroutineScope()
-    val dragOffset = remember { Animatable(0f) }
-    var visible by remember { mutableStateOf(false) }
+    val nexColors = LocalNexColors.current
 
-    LaunchedEffect(Unit) { visible = true }
+    var isSignUpMode by remember { mutableStateOf(false) }
+    var showSwitchForm by remember { mutableStateOf(false) }
+    var fullName by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "onboarding_ui")
-    val orbGlow by infiniteTransition.animateFloat(
-        initialValue = 0.88f,
-        targetValue = 1.06f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900, easing = EaseInOutSine),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "orb_glow"
-    )
-    val chevronAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = EaseInOutSine),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "chevron_alpha"
-    )
-
-    val showcaseProviders = remember {
-        listOf(
-            AiProviderId.GEMINI,
-            AiProviderId.OPENAI,
-            AiProviderId.ANTHROPIC,
-            AiProviderId.DEEPSEEK,
-            AiProviderId.XAI,
-            AiProviderId.GROQ
-        )
-    }
-
-    OnboardingAmbientBackground {
-        Column(
+    ClonWaveBackground(modifier = Modifier.testTag("clon_auth_screen")) {
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+                .imePadding(),
+            contentAlignment = Alignment.Center
         ) {
-            // Top Brand Bar: "Nex AI" left, "Skip" right
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 480.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 26.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                Spacer(Modifier.height(14.dp))
+
+                ClonAiLogoMark(size = 80.dp, glowEnabled = true)
+                Spacer(Modifier.height(10.dp))
+                ClonAiWordmark(fontSize = 34.sp)
+
+                Spacer(Modifier.height(22.dp))
+
+                Text(
+                    text = if (isSignUpMode) strings.createYourAccount else strings.welcomeBack,
+                    style = MaterialTheme.typography.displayLarge.copy(
+                        fontFamily = PlayfairDisplayFontFamily,
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = nexColors.textPrimary
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = if (isSignUpMode) strings.signUpToContinue else strings.signInToContinue,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = nexColors.textSecondary
+                )
+
+                Spacer(Modifier.height(26.dp))
+
+                AnimatedVisibility(visible = isSignUpMode, enter = fadeIn()) {
+                    Column {
+                        ClonAuthPillField(
+                            value = fullName,
+                            onValueChange = { fullName = it },
+                            placeholder = strings.displayNameHint,
+                            icon = Icons.Outlined.Person,
+                            keyboardType = KeyboardType.Text,
+                            testTag = "auth_name_input"
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
+                }
+
+                ClonAuthPillField(
+                    value = email,
+                    onValueChange = { email = it },
+                    placeholder = strings.emailHint,
+                    icon = Icons.Outlined.Email,
+                    keyboardType = KeyboardType.Email,
+                    testTag = "auth_email_input"
+                )
+
+                Spacer(Modifier.height(12.dp))
+
+                ClonAuthPillField(
+                    value = password,
+                    onValueChange = { password = it },
+                    placeholder = strings.passwordHint,
+                    icon = Icons.Outlined.Lock,
+                    keyboardType = KeyboardType.Password,
+                    isPassword = true,
+                    passwordVisible = passwordVisible,
+                    onTogglePasswordVisible = { passwordVisible = !passwordVisible },
+                    testTag = "auth_password_input"
+                )
+
+                if (!isSignUpMode) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .border(
-                                width = 1.dp,
-                                brush = Brush.linearGradient(
-                                    colors = listOf(Color.White.copy(alpha = 0.65f), NexWarmGold.copy(alpha = 0.55f))
-                                ),
-                                shape = RoundedCornerShape(10.dp)
-                            )
+                            .fillMaxWidth()
+                            .padding(top = 8.dp, end = 4.dp),
+                        contentAlignment = Alignment.CenterEnd
                     ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.nex_ai_launcher_fg),
-                            contentDescription = strings.brandName,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                    Text(
-                        text = strings.brandName,
-                        style = MaterialTheme.typography.headlineMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 21.sp
-                        ),
-                        color = Color.White
-                    )
-                }
-
-                Surface(
-                    onClick = onContinue,
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color(0x28FFFFFF),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("onboarding_skip_btn")
-                ) {
-                    Text(
-                        text = strings.skip,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 13.sp
-                        ),
-                        color = Color.White.copy(alpha = 0.90f),
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            // Animated Hero Content Block
-            AnimatedVisibility(
-                visible = visible,
-                enter = fadeIn(tween(550)) + slideInVertically(tween(550)) { it / 8 }
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    // "Smart Companion" glass pill with sharp specular edge
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = Color(0x52282154),
-                        border = BorderStroke(
-                            1.dp,
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.55f),
-                                    NexPurpleGlow.copy(alpha = 0.45f),
-                                    Color.White.copy(alpha = 0.16f)
-                                )
-                            )
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = NexWarmGold,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = strings.smartCompanion,
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                color = Color.White
-                            )
-                        }
-                    }
-
-                    // Headline: "AI Assistant in Your Pocket"
-                    Text(
-                        text = strings.onboardingTitle,
-                        style = MaterialTheme.typography.displayLarge.copy(
-                            fontSize = 36.sp,
-                            lineHeight = 42.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = Color.White
-                    )
-
-                    // Description
-                    Text(
-                        text = strings.onboardingSubtitle,
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = 15.sp,
-                            lineHeight = 22.sp
-                        ),
-                        color = Color.White.copy(alpha = 0.78f)
-                    )
-
-                    // Animated Company Logo Showcase Strip
-                    GlassCard(
-                        shape = RoundedCornerShape(20.dp),
-                        fillColor = Color(0x4518142C),
-                        borderColor = Color.White.copy(alpha = 0.24f)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                showcaseProviders.forEachIndexed { idx, provider ->
-                                    ProviderLogoBadge(
-                                        provider = provider,
-                                        size = 30.dp,
-                                        isActive = idx == 0,
-                                        animated = true
-                                    )
-                                }
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = Color(0x33FFFFFF),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f))
-                            ) {
-                                Text(
-                                    text = "+6",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = NexWarmGold,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    // Full Google Sign-In Authentication Card / Button on Start Screen
-                    if (currentUser != null) {
-                        GlassCard(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("onboarding_signed_in_card"),
-                            shape = RoundedCornerShape(22.dp),
-                            fillColor = Color(0x5217281F),
-                            borderColor = NexSuccess.copy(alpha = 0.65f)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                AsyncImage(
-                                    model = currentUser.photoUrl ?: R.drawable.img_avatar_user_1796575701205,
-                                    placeholder = painterResource(id = R.drawable.img_avatar_user_1796575701205),
-                                    error = painterResource(id = R.drawable.img_avatar_user_1796575701205),
-                                    contentDescription = currentUser.displayName ?: "Google user",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .border(1.5.dp, NexSuccess, CircleShape)
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = currentUser.displayName?.takeIf { it.isNotBlank() } ?: "Google Account",
-                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = currentUser.email ?: strings.signedInVerified,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = NexSuccess,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.Rounded.CheckCircle,
-                                    contentDescription = strings.signedInVerified,
-                                    tint = NexSuccess,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
-                    } else {
-                        Surface(
-                            onClick = onGoogleSignInClick,
-                            enabled = !isAuthLoading,
-                            shape = RoundedCornerShape(28.dp),
-                            color = Color(0xF5FFFFFF),
-                            border = BorderStroke(
-                                1.dp,
-                                Brush.horizontalGradient(
-                                    colors = listOf(Color.White, Color(0xFFD8E4FF), Color.White)
-                                )
+                        Text(
+                            text = strings.forgotPassword,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
                             ),
+                            color = nexColors.accentPreset.primary,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(54.dp)
-                                .testTag("onboarding_google_signin_btn")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 18.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                if (isAuthLoading) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(20.dp),
-                                        strokeWidth = 2.2.dp,
-                                        color = Color(0xFF1F2937)
-                                    )
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(
-                                        text = strings.signingIn,
-                                        style = MaterialTheme.typography.titleMedium.copy(
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        ),
-                                        color = Color(0xFF111827)
-                                    )
-                                } else {
-                                    Image(
-                                        painter = painterResource(id = R.drawable.ic_google_g),
-                                        contentDescription = "Google",
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                    Spacer(Modifier.width(12.dp))
-                                    Text(
-                                        text = strings.signInWithGoogle,
-                                        style = MaterialTheme.typography.titleMedium.copy(
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        ),
-                                        color = Color(0xFF111827)
-                                    )
-                                }
-                            }
-                        }
+                                .clickable { onForgotPasswordClick(email) }
+                                .padding(vertical = 4.dp, horizontal = 4.dp)
+                                .testTag("auth_forgot_password_btn")
+                        )
                     }
+                }
 
-                    if (!authError.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color(0x66441515),
-                            border = BorderStroke(1.dp, NexError.copy(alpha = 0.55f))
-                        ) {
-                            Text(
-                                text = authError,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFFFD4D4),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(2.dp))
-
-                    // Bottom Continue Glass Capsule with Glowing Animated Orb & >> Chevrons
+                if (!authError.isNullOrBlank()) {
+                    Spacer(Modifier.height(10.dp))
                     Surface(
-                        shape = RoundedCornerShape(34.dp),
-                        color = Color(0x82140D11),
-                        border = BorderStroke(
-                            1.2.dp,
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    NexWarmGold.copy(alpha = 0.78f),
-                                    Color.White.copy(alpha = 0.34f),
-                                    NexEmberOrange.copy(alpha = 0.65f)
-                                )
-                            )
+                        shape = RoundedCornerShape(14.dp),
+                        color = NexError.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, NexError.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = authError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NexError,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(18.dp))
+
+                if (currentUser != null && !showSwitchForm) {
+                    Surface(
+                        shape = RoundedCornerShape(28.dp),
+                        color = NexSuccess.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, NexSuccess.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "${strings.signedInVerified}: ${currentUser.email ?: currentUser.displayName.orEmpty()}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = NexSuccess,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = onContinue,
+                        shape = RoundedCornerShape(28.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = nexColors.accentPreset.primary,
+                            contentColor = Color.White
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(64.dp)
-                            .clip(RoundedCornerShape(34.dp))
-                            .clickable(onClick = onContinue)
-                            .pointerInput(Unit) {
-                                detectHorizontalDragGestures(
-                                    onDragEnd = {
-                                        if (dragOffset.value > 110f) {
-                                            onContinue()
-                                        } else {
-                                            scope.launch { dragOffset.animateTo(0f, tween(220)) }
-                                        }
-                                    },
-                                    onHorizontalDrag = { _, dragAmount ->
-                                        val next = (dragOffset.value + dragAmount).coerceIn(0f, 180f)
-                                        scope.launch { dragOffset.snapTo(next) }
-                                    }
-                                )
-                            }
+                            .height(54.dp)
                             .testTag("onboarding_continue_btn")
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(
-                                            Color.White.copy(alpha = 0.08f),
-                                            Color.Transparent
-                                        )
-                                    )
-                                )
-                                .padding(horizontal = 7.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            // Left Glowing Animated Amber/Ember Orb Arrow
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.CenterStart)
-                                    .offset { IntOffset(dragOffset.value.roundToInt(), 0) }
-                                    .size(50.dp)
-                                    .graphicsLayer {
-                                        scaleX = orbGlow
-                                        scaleY = orbGlow
-                                    }
-                                    .clip(CircleShape)
-                                    .background(
-                                        Brush.radialGradient(
-                                            colors = listOf(
-                                                Color(0xFFFFCA80),
-                                                NexWarmGold,
-                                                Color(0xFFC75218),
-                                                Color(0xFF281008)
-                                            )
-                                        )
-                                    )
-                                    .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                    contentDescription = strings.continueLabel,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
+                        Text(
+                            text = strings.continueAsUser,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(
+                        onClick = { showSwitchForm = true },
+                        modifier = Modifier.testTag("auth_switch_account_btn")
+                    ) {
+                        Text(
+                            text = "Switch or use another account",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = nexColors.accentPreset.primary
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            if (isSignUpMode) {
+                                onEmailSignUpClick(fullName, email, password)
+                            } else {
+                                onEmailSignInClick(email, password)
                             }
-
-                            // Centered Continue Label
-                            Text(
-                                text = if (currentUser != null) strings.continueAsUser else strings.continueLabel,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 15.sp
-                                ),
+                        },
+                        enabled = !isAuthLoading,
+                        shape = RoundedCornerShape(28.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = nexColors.accentPreset.primary,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .testTag("auth_primary_submit_btn")
+                    ) {
+                        if (isAuthLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.2.dp,
                                 color = Color.White
                             )
-
-                            // Right Animated Double Chevron >>
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardDoubleArrowRight,
-                                contentDescription = null,
-                                tint = Color.White.copy(alpha = chevronAlpha),
-                                modifier = Modifier
-                                    .align(Alignment.CenterEnd)
-                                    .padding(end = 14.dp)
-                                    .size(22.dp)
+                        } else {
+                            Text(
+                                text = if (isSignUpMode) strings.signUpLabel else strings.signInLabel,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(Modifier.height(20.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        HorizontalDivider(
+                            modifier = Modifier.weight(1f),
+                            color = nexColors.glassBorderSubtle
+                        )
+                        Text(
+                            text = strings.orLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = nexColors.textMuted
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.weight(1f),
+                            color = nexColors.glassBorderSubtle
+                        )
+                    }
+
+                    Spacer(Modifier.height(20.dp))
+
+                    Surface(
+                        onClick = onGoogleSignInClick,
+                        enabled = !isAuthLoading,
+                        shape = RoundedCornerShape(28.dp),
+                        color = nexColors.glassFill,
+                        border = BorderStroke(1.dp, nexColors.glassBorderSubtle),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .testTag("onboarding_google_signin_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_google_g),
+                                contentDescription = "Google",
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = strings.continueWithGoogle,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = nexColors.textPrimary
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(22.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = if (isSignUpMode) strings.alreadyHaveAccount else strings.dontHaveAccount,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = nexColors.textSecondary
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = if (isSignUpMode) strings.signInLabel else strings.signUpLabel,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = nexColors.accentPreset.primary,
+                            modifier = Modifier
+                                .clickable { isSignUpMode = !isSignUpMode }
+                                .padding(vertical = 4.dp, horizontal = 4.dp)
+                                .testTag("auth_mode_toggle_btn")
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    TextButton(
+                        onClick = onContinue,
+                        modifier = Modifier.testTag("onboarding_skip_btn")
+                    ) {
+                        Text(
+                            text = strings.continueAsGuest,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = nexColors.textMuted
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClonAuthPillField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    icon: ImageVector,
+    keyboardType: KeyboardType,
+    isPassword: Boolean = false,
+    passwordVisible: Boolean = false,
+    onTogglePasswordVisible: (() -> Unit)? = null,
+    testTag: String = ""
+) {
+    val nexColors = LocalNexColors.current
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = nexColors.glassFill,
+        border = BorderStroke(1.dp, nexColors.glassBorderSubtle),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(54.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = nexColors.textSecondary,
+                modifier = Modifier.size(20.dp)
+            )
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = nexColors.textMuted
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = nexColors.textPrimary),
+                    cursorBrush = SolidColor(nexColors.accentPreset.primary),
+                    keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                    visualTransformation = if (isPassword && !passwordVisible) {
+                        PasswordVisualTransformation()
+                    } else {
+                        VisualTransformation.None
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (testTag.isNotEmpty()) Modifier.testTag(testTag) else Modifier)
+                )
+            }
+            if (isPassword && onTogglePasswordVisible != null) {
+                IconButton(
+                    onClick = onTogglePasswordVisible,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = if (passwordVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                        contentDescription = "Toggle password visibility",
+                        tint = nexColors.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
         }

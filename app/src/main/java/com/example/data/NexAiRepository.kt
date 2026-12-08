@@ -84,6 +84,15 @@ class NexAiRepository(private val context: Context) {
     suspend fun clearAllConversations() =
         dao.clearAllConversations()
 
+    suspend fun deleteConversationsOlderThan(cutoffTimestamp: Long) =
+        dao.deleteConversationsOlderThan(cutoffTimestamp)
+
+    suspend fun clearAllLocalRecords() {
+        dao.clearAllConversations()
+        dao.clearAllSavedResponses()
+        dao.clearAllArenaSessions()
+    }
+
     suspend fun saveMessage(message: MessageEntity) =
         dao.upsertMessage(message)
 
@@ -279,7 +288,7 @@ class NexAiRepository(private val context: Context) {
         val conversations = dao.observeConversations().first()
         val saved = dao.observeSavedResponses().first()
         val root = JSONObject()
-        root.put("app", "Nex AI")
+        root.put("app", "Clon ai")
         root.put("exportedAt", System.currentTimeMillis())
         root.put("profile", JSONObject().put("name", prefs.userName).put("language", prefs.languageCode))
         root.put("customInstructions", prefs.customInstructions)

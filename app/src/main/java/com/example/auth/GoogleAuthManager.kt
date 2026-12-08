@@ -187,6 +187,96 @@ object GoogleAuthManager {
     }
 
     /**
+     * Sign in with Email & Password using Firebase Authentication.
+     */
+    fun signInWithEmail(
+        email: String,
+        password: String,
+        scope: CoroutineScope,
+        onAuthSuccess: (FirebaseUser?) -> Unit,
+        onAuthError: (String) -> Unit
+    ) {
+        val cleanEmail = email.trim()
+        if (cleanEmail.isBlank() || password.length < 6) {
+            onAuthError("Please enter a valid email and a password of at least 6 characters.")
+            return
+        }
+        scope.launch {
+            try {
+                val result = Firebase.auth.signInWithEmailAndPassword(cleanEmail, password).await()
+                onAuthSuccess(result.user)
+            } catch (e: FirebaseAuthException) {
+                onAuthError(mapEmailAuthError(e))
+            } catch (e: Exception) {
+                onAuthError(e.localizedMessage ?: "Sign-in failed. Please try again.")
+            }
+        }
+    }
+
+    /**
+     * Create a new account with Email & Password using Firebase Authentication.
+     */
+    fun signUpWithEmail(
+        displayName: String,
+        email: String,
+        password: String,
+        scope: CoroutineScope,
+        onAuthSuccess: (FirebaseUser?) -> Unit,
+        onAuthError: (String) -> Unit
+    ) {
+        val cleanEmail = email.trim()
+        if (cleanEmail.isBlank() || password.length < 6) {
+            onAuthError("Please enter a valid email and a password of at least 6 characters.")
+            return
+        }
+        scope.launch {
+            try {
+                val result = Firebase.auth.createUserWithEmailAndPassword(cleanEmail, password).await()
+                val user = result.user
+                if (user != null && displayName.isNotBlank()) {
+                    runCatching {
+                        val profile = com.google.firebase.auth.userProfileChangeRequest {
+                            this.displayName = displayName.trim()
+                        }
+                        user.updateProfile(profile).await()
+                    }
+                }
+                onAuthSuccess(user)
+            } catch (e: FirebaseAuthException) {
+                onAuthError(mapEmailAuthError(e))
+            } catch (e: Exception) {
+                onAuthError(e.localizedMessage ?: "Account creation failed. Please try again.")
+            }
+        }
+    }
+
+    /**
+     * Send a password reset email via Firebase Authentication.
+     */
+    fun sendPasswordReset(
+        email: String,
+        scope: CoroutineScope,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val cleanEmail = email.trim()
+        if (cleanEmail.isBlank() || !cleanEmail.contains("@")) {
+            onError("Enter your email address first to receive a password reset link.")
+            return
+        }
+        scope.launch {
+            try {
+                Firebase.auth.sendPasswordResetEmail(cleanEmail).await()
+                onSuccess()
+            } catch (e: FirebaseAuthException) {
+                onError(mapEmailAuthError(e))
+            } catch (e: Exception) {
+                onError(e.localizedMessage ?: "Could not send password reset email.")
+            }
+        }
+    }
+
+    /**
      * NonCancellable teardown: clear Credential Manager state before signing out of Firebase Auth.
      */
     fun signOut(
@@ -212,5 +302,45 @@ object GoogleAuthManager {
                 }
             }
         }
+    }
+
+    /**
+     * Delete authenticated Firebase user (if signed in) and clear credentials.
+     */
+    fun deleteAccount(
+        credentialManager: CredentialManager,
+        scope: CoroutineScope,
+        onBeforeDelete: suspend () -> Unit = {},
+        onComplete: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        scope.launch {
+            withContext(NonCancellable) {
+                try {
+                    onBeforeDelete()
+                    val user = runCatching { Firebase.auth.currentUser }.getOrNull()
+                    if (user != null) {
+                        user.delete().await()
+                    }
+                    runCatching { credentialManager.clearCredentialState(ClearCredentialStateRequest()) }
+                    onComplete()
+                } catch (e: Exception) {
+                    onError(e.localizedMessage ?: "Account deletion requires recent authentication. Signed out locally.")
+                    runCatching { Firebase.auth.signOut() }
+                    onComplete()
+                }
+            }
+        }
+    }
+
+    private fun mapEmailAuthError(e: FirebaseAuthException): String = when (e.errorCode) {
+        "ERROR_OPERATION_NOT_ALLOWED" ->
+            "Email/password sign-in is disabled on this project. Use Continue with Google instead."
+        "ERROR_INVALID_EMAIL" -> "Please enter a valid email address."
+        "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL" -> "Incorrect email or password."
+        "ERROR_USER_NOT_FOUND" -> "No account found with that email. Try Sign up."
+        "ERROR_EMAIL_ALREADY_IN_USE" -> "An account with this email already exists."
+        "ERROR_WEAK_PASSWORD" -> "Password must be at least 6 characters."
+        else -> e.localizedMessage ?: "Authentication error (${e.errorCode})."
     }
 }

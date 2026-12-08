@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
@@ -24,10 +25,15 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -52,6 +58,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -66,46 +73,29 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.ai.AiToolType
 import com.example.ai.LiveVoicePhase
 import com.example.ai.configureAppCheck
 import com.example.auth.GoogleAuthManager
+import com.example.ui.ClonRouteContent
 import com.example.ui.NexAiViewModel
-import com.example.ui.components.FloatingBottomNav
+import com.example.ui.NexRoute
+import com.example.ui.components.ClonNavigationDrawer
 import com.example.ui.components.LiveVoiceOverlay
-import com.example.ui.components.MainTab
 import com.example.ui.components.ProviderModelSelectorSheet
-import com.example.ui.localization.ArabicStrings
-import com.example.ui.localization.EnglishStrings
 import com.example.ui.localization.LocalAppStrings
-import com.example.ui.screens.ChatScreen
-import com.example.ui.screens.DashboardScreen
-import com.example.ui.screens.ModelArenaScreen
-import com.example.ui.screens.OnboardingScreen
-import com.example.ui.screens.ProfileSettingsScreen
-import com.example.ui.screens.ProvidersSettingsScreen
-import com.example.ui.screens.ToolWorkspaceScreen
-import com.example.ui.screens.ToolsHubScreen
+import com.example.ui.localization.stringsForLanguage
+import com.example.ui.theme.LocalNexColors
 import com.example.ui.theme.NexAiTheme
-import com.example.ui.theme.NexWarmGold
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.delay
-
-private sealed interface NexRoute {
-    data object Onboarding : NexRoute
-    data object Dashboard : NexRoute
-    data object Chat : NexRoute
-    data object Tools : NexRoute
-    data object Profile : NexRoute
-    data class ToolWorkspace(val tool: AiToolType) : NexRoute
-    data object ModelArena : NexRoute
-    data object ProvidersSettings : NexRoute
-}
+import kotlinx.coroutines.launch
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -189,8 +179,8 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
     val liveVoiceState by viewModel.liveVoiceState.collectAsStateWithLifecycle()
     val liveListenSignal by viewModel.liveListenSignal.collectAsStateWithLifecycle()
 
-    val isArabic = preferences.languageCode == "ar"
-    val appStrings = if (isArabic) ArabicStrings else EnglishStrings
+    val isArabic = preferences.languageCode.equals("ar", ignoreCase = true)
+    val appStrings = stringsForLanguage(preferences.languageCode)
     val layoutDirection = if (isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr
 
     LaunchedEffect(voiceStatusNotice) {
@@ -200,24 +190,78 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
         }
     }
 
-    var currentRoute by remember(preferences.hasCompletedOnboarding) {
-        mutableStateOf<NexRoute>(
-            if (preferences.hasCompletedOnboarding) NexRoute.Dashboard else NexRoute.Onboarding
-        )
-    }
-    var previousRoute by remember { mutableStateOf<NexRoute>(NexRoute.Dashboard) }
+    var currentRoute by remember { mutableStateOf<NexRoute>(NexRoute.Splash) }
+    var previousRoute by remember { mutableStateOf<NexRoute>(NexRoute.Chat) }
+    var isDrawerOpen by remember { mutableStateOf(false) }
+
     var composerText by remember { mutableStateOf("") }
     var showModelSheet by remember { mutableStateOf(false) }
+    var modelSheetSaveAsDefault by remember { mutableStateOf(false) }
+    var isCreateImageMode by remember { mutableStateOf(false) }
+    var isAnalyzeCodeMode by remember { mutableStateOf(false) }
+
+    // Inline Voice Recording Bar & Dictation State
     var isListening by remember { mutableStateOf(false) }
+    var isVoicePaused by remember { mutableStateOf(false) }
+    var voiceElapsedSeconds by remember { mutableIntStateOf(0) }
+    var voiceAmplitudeHistory by remember { mutableStateOf<List<Float>>(emptyList()) }
+    var pendingVoiceSubmit by remember { mutableStateOf(false) }
     var pendingLiveVoiceStart by remember { mutableStateOf(false) }
     var voiceDictationForTool by remember { mutableStateOf("") }
     var dictationBaseText by remember { mutableStateOf("") }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
     val latestStrings by rememberUpdatedState(appStrings)
     val latestIsArabic by rememberUpdatedState(isArabic)
     val latestLiveState by rememberUpdatedState(liveVoiceState)
+    val latestComposerText by rememberUpdatedState(composerText)
+    val latestPendingAttachments by rememberUpdatedState(pendingAttachments)
 
-    fun triggerGoogleSignIn(advanceToDashboard: Boolean) {
+    LaunchedEffect(isListening, isVoicePaused) {
+        if (!isListening) {
+            voiceElapsedSeconds = 0
+            voiceAmplitudeHistory = emptyList()
+            isVoicePaused = false
+        } else {
+            while (isListening && !isVoicePaused) {
+                delay(1000L)
+                voiceElapsedSeconds += 1
+            }
+        }
+    }
+
+    fun sendChatPromptFromComposer() {
+        val textToSend = latestComposerText
+        if (textToSend.isBlank() && latestPendingAttachments.isEmpty()) return
+        val useImageGen = isCreateImageMode
+        val useAnalyzeCode = isAnalyzeCodeMode
+        composerText = ""
+        isCreateImageMode = false
+        isAnalyzeCodeMode = false
+        val sysOverride = if (useAnalyzeCode) {
+            "You are Clon ai's expert software engineer. Analyze code, bugs, edge cases, performance, and fixes clearly."
+        } else null
+        viewModel.sendChatMessage(
+            rawPrompt = textToSend,
+            systemPromptOverride = sysOverride,
+            forceImageGeneration = useImageGen
+        )
+    }
+
+    fun navigateTo(route: NexRoute) {
+        isDrawerOpen = false
+        if (route == NexRoute.Onboarding) {
+            authError = null
+        }
+        if (currentRoute != route) {
+            if (currentRoute != NexRoute.Splash) {
+                previousRoute = currentRoute
+            }
+            currentRoute = route
+        }
+    }
+
+    fun triggerGoogleSignIn(advanceToChat: Boolean) {
         isAuthLoading = true
         authError = null
         GoogleAuthManager.onGoogleSignInClicked(
@@ -228,9 +272,9 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
                 isAuthLoading = false
                 currentUser = user
                 viewModel.syncAuthenticatedUser(user)
-                if (advanceToDashboard) {
+                if (advanceToChat) {
                     viewModel.completeOnboarding()
-                    currentRoute = NexRoute.Dashboard
+                    currentRoute = NexRoute.Chat
                 }
             },
             onAuthError = { msg ->
@@ -243,7 +287,66 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
         )
     }
 
+    fun triggerEmailSignIn(email: String, password: String) {
+        isAuthLoading = true
+        authError = null
+        GoogleAuthManager.signInWithEmail(
+            email = email,
+            password = password,
+            scope = scope,
+            onAuthSuccess = { user ->
+                isAuthLoading = false
+                currentUser = user
+                viewModel.syncAuthenticatedUser(user)
+                viewModel.completeOnboarding()
+                currentRoute = NexRoute.Chat
+            },
+            onAuthError = { msg ->
+                isAuthLoading = false
+                authError = msg
+            }
+        )
+    }
+
+    fun triggerEmailSignUp(name: String, email: String, password: String) {
+        isAuthLoading = true
+        authError = null
+        GoogleAuthManager.signUpWithEmail(
+            displayName = name,
+            email = email,
+            password = password,
+            scope = scope,
+            onAuthSuccess = { user ->
+                isAuthLoading = false
+                currentUser = user
+                viewModel.syncAuthenticatedUser(user)
+                viewModel.completeOnboarding()
+                currentRoute = NexRoute.Chat
+            },
+            onAuthError = { msg ->
+                isAuthLoading = false
+                authError = msg
+            }
+        )
+    }
+
+    fun triggerForgotPassword(email: String) {
+        authError = null
+        GoogleAuthManager.sendPasswordReset(
+            email = email,
+            scope = scope,
+            onSuccess = {
+                viewModel.notifyStatus(
+                    if (latestIsArabic) "تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني."
+                    else "Password reset email sent."
+                )
+            },
+            onError = { msg -> authError = msg }
+        )
+    }
+
     fun triggerSignOut() {
+        isDrawerOpen = false
         GoogleAuthManager.signOut(
             credentialManager = credentialManager,
             scope = scope,
@@ -252,8 +355,27 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
             },
             onSignOutComplete = {
                 currentUser = null
+                authError = null
                 currentRoute = NexRoute.Onboarding
             }
+        )
+    }
+
+    fun triggerDeleteAccount() {
+        isDrawerOpen = false
+        GoogleAuthManager.deleteAccount(
+            credentialManager = credentialManager,
+            scope = scope,
+            onBeforeDelete = {
+                viewModel.stopCloudSync()
+                viewModel.deleteAllLocalDataAndResetProfile()
+            },
+            onComplete = {
+                currentUser = null
+                authError = null
+                currentRoute = NexRoute.Onboarding
+            },
+            onError = { msg -> viewModel.notifyStatus(msg) }
         )
     }
 
@@ -266,6 +388,55 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
         }
     }
 
+    // Camera capture via FileProvider
+    val cameraCaptureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (success && uri != null) {
+            viewModel.attachImageUri(uri)
+        }
+    }
+
+    fun launchCameraCapture() {
+        runCatching {
+            val dir = File(context.cacheDir, "camera_photos").apply { mkdirs() }
+            val photoFile = File(dir, "clon_cam_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
+            pendingCameraUri = uri
+            cameraCaptureLauncher.launch(uri)
+        }.onFailure {
+            pendingCameraUri = null
+            viewModel.notifyStatus(
+                if (latestIsArabic) "تعذر فتح الكاميرا على هذا الجهاز."
+                else "Unable to open camera on this device."
+            )
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchCameraCapture()
+        } else {
+            viewModel.notifyStatus(
+                if (latestIsArabic) "يرجى السماح بإذن الكاميرا لالتقاط صورة."
+                else "Camera permission is required to take a photo."
+            )
+        }
+    }
+
+    fun handleCameraClick() {
+        val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (hasPerm) {
+            launchCameraCapture()
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
     // SAF Document / PDF Picker
     val docPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -275,7 +446,7 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
         }
     }
 
-    // On-device SpeechRecognizer for real Voice Input with partial live transcripts & error feedback
+    // On-device SpeechRecognizer
     val speechRecognizer = remember {
         if (SpeechRecognizer.isRecognitionAvailable(context)) SpeechRecognizer.createSpeechRecognizer(context) else null
     }
@@ -296,14 +467,21 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
         }
     }
 
-    fun startSpeechDictation() {
+    fun startSpeechDictation(resetTimer: Boolean = true) {
         val recognizer = speechRecognizer
         if (recognizer == null || !SpeechRecognizer.isRecognitionAvailable(context)) {
-            viewModel.notifyStatus(appStrings.voiceUnavailableNotice)
+            viewModel.notifyStatus(latestStrings.voiceUnavailableNotice)
             return
         }
         dictationBaseText = if (currentRoute is NexRoute.ToolWorkspace) voiceDictationForTool else composerText
-        val langTag = if (isArabic) "ar-SA" else "en-US"
+        if (resetTimer) {
+            voiceElapsedSeconds = 0
+            voiceAmplitudeHistory = emptyList()
+        }
+        isVoicePaused = false
+        pendingVoiceSubmit = false
+        isListening = true
+        val langTag = if (latestIsArabic) "ar-SA" else "en-US"
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
@@ -314,31 +492,53 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) { isListening = true }
             override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onRmsChanged(rmsdB: Float) {
+                if (isListening && !isVoicePaused) {
+                    val normalized = ((rmsdB + 2f) / 12f).coerceIn(0.14f, 1f)
+                    voiceAmplitudeHistory = (voiceAmplitudeHistory + normalized).takeLast(26)
+                }
+            }
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() { isListening = false }
+            override fun onEndOfSpeech() {
+                if (!isVoicePaused && !pendingVoiceSubmit) {
+                    // Wait for onResults/onError cleanly
+                }
+            }
             override fun onError(error: Int) {
+                if (isVoicePaused) return
+                val submitAfter = pendingVoiceSubmit
+                pendingVoiceSubmit = false
                 isListening = false
+                if (submitAfter && latestComposerText.isNotBlank()) {
+                    sendChatPromptFromComposer()
+                    return
+                }
                 val msg = when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH,
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> appStrings.voiceNoSpeechNotice
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> appStrings.voicePermissionRequired
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> latestStrings.voiceNoSpeechNotice
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> latestStrings.voicePermissionRequired
                     SpeechRecognizer.ERROR_NETWORK,
-                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> appStrings.voiceNetworkErrorNotice
+                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> latestStrings.voiceNetworkErrorNotice
                     SpeechRecognizer.ERROR_AUDIO,
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> appStrings.voiceAudioErrorNotice
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> latestStrings.voiceAudioErrorNotice
                     SpeechRecognizer.ERROR_CLIENT -> null
-                    else -> appStrings.voiceNoSpeechNotice
+                    else -> latestStrings.voiceNoSpeechNotice
                 }
-                if (msg != null) {
+                if (msg != null && !submitAfter) {
                     viewModel.notifyStatus(msg)
                 }
             }
             override fun onResults(results: Bundle?) {
+                if (isVoicePaused) return
+                val submitAfter = pendingVoiceSubmit
+                pendingVoiceSubmit = false
                 isListening = false
                 val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                 if (spoken.isNotBlank()) {
                     applySpokenText(spoken)
+                }
+                if (submitAfter && currentRoute !is NexRoute.ToolWorkspace) {
+                    sendChatPromptFromComposer()
                 }
             }
             override fun onPartialResults(partialResults: Bundle?) {
@@ -353,7 +553,49 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
             recognizer.startListening(intent)
         } catch (_: Exception) {
             isListening = false
-            viewModel.notifyStatus(appStrings.voiceUnavailableNotice)
+            viewModel.notifyStatus(latestStrings.voiceUnavailableNotice)
+        }
+    }
+
+    fun cancelInlineVoice() {
+        pendingVoiceSubmit = false
+        isVoicePaused = false
+        isListening = false
+        runCatching { speechRecognizer?.cancel() }
+        if (currentRoute is NexRoute.ToolWorkspace) {
+            voiceDictationForTool = dictationBaseText
+        } else {
+            composerText = dictationBaseText
+        }
+    }
+
+    fun togglePauseInlineVoice() {
+        if (!isListening) return
+        if (isVoicePaused) {
+            startSpeechDictation(resetTimer = false)
+        } else {
+            isVoicePaused = true
+            runCatching { speechRecognizer?.stopListening() }
+        }
+    }
+
+    fun sendInlineVoice() {
+        if (!isListening) return
+        if (isVoicePaused) {
+            isVoicePaused = false
+            isListening = false
+            sendChatPromptFromComposer()
+        } else {
+            pendingVoiceSubmit = true
+            runCatching { speechRecognizer?.stopListening() }
+            scope.launch {
+                delay(900L)
+                if (pendingVoiceSubmit) {
+                    pendingVoiceSubmit = false
+                    isListening = false
+                    sendChatPromptFromComposer()
+                }
+            }
         }
     }
 
@@ -377,9 +619,7 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
         }
         recognizer.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                viewModel.updateLiveMicRms(0.5f)
-            }
+            override fun onReadyForSpeech(params: Bundle?) { viewModel.updateLiveMicRms(0.5f) }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {
                 val cur = latestLiveState
@@ -388,9 +628,7 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
                 }
             }
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {
-                viewModel.updateLiveMicRms(-2f)
-            }
+            override fun onEndOfSpeech() { viewModel.updateLiveMicRms(-2f) }
             override fun onError(error: Int) {
                 val cur = latestLiveState
                 if (!cur.isActive || cur.phase != LiveVoicePhase.LISTENING || cur.isMuted) return
@@ -508,7 +746,7 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
             if (wasLiveStart) {
                 viewModel.openLiveVoiceSession(startListeningImmediately = true)
             } else {
-                startSpeechDictation()
+                startSpeechDictation(resetTimer = true)
             }
         } else {
             viewModel.notifyStatus(latestStrings.voicePermissionRequired)
@@ -529,10 +767,9 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
         val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (hasPerm) {
             if (isListening) {
-                runCatching { speechRecognizer?.stopListening() }
-                isListening = false
+                sendInlineVoice()
             } else {
-                startSpeechDictation()
+                startSpeechDictation(resetTimer = true)
             }
         } else {
             pendingLiveVoiceStart = false
@@ -540,24 +777,35 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
         }
     }
 
-    fun navigateTo(route: NexRoute) {
-        if (currentRoute != route) {
-            previousRoute = currentRoute
-            currentRoute = route
-        }
-    }
-
-    // Back handling for secondary screens & live voice
+    // Back handlers for Live Voice, Drawer, and secondary routes
     BackHandler(enabled = liveVoiceState.isActive) {
         viewModel.closeLiveVoiceSession()
     }
 
-    BackHandler(enabled = !liveVoiceState.isActive && currentRoute != NexRoute.Onboarding && currentRoute != NexRoute.Dashboard) {
+    BackHandler(enabled = !liveVoiceState.isActive && isDrawerOpen) {
+        isDrawerOpen = false
+    }
+
+    BackHandler(
+        enabled = !liveVoiceState.isActive &&
+            !isDrawerOpen &&
+            currentRoute != NexRoute.Splash &&
+            currentRoute != NexRoute.Onboarding &&
+            currentRoute != NexRoute.Chat
+    ) {
         currentRoute = when (currentRoute) {
             is NexRoute.ToolWorkspace -> NexRoute.Tools
-            NexRoute.ModelArena, NexRoute.ProvidersSettings -> previousRoute
-            NexRoute.Chat, NexRoute.Tools, NexRoute.Profile -> NexRoute.Dashboard
-            else -> NexRoute.Dashboard
+            NexRoute.ModelArena -> NexRoute.Tools
+            NexRoute.ProvidersSettings -> {
+                if (previousRoute == NexRoute.ProvidersSettings) NexRoute.Settings else previousRoute
+            }
+            NexRoute.GeneralSettings,
+            NexRoute.AppearanceSettings,
+            NexRoute.LanguageSettings,
+            NexRoute.DataControls,
+            NexRoute.HelpSupport,
+            NexRoute.About -> NexRoute.Settings
+            else -> NexRoute.Chat
         }
     }
 
@@ -565,272 +813,168 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
         LocalLayoutDirection provides layoutDirection,
         LocalAppStrings provides appStrings
     ) {
-        NexAiTheme(darkTheme = preferences.isDarkTheme) {
+        NexAiTheme(
+            darkTheme = preferences.isDarkTheme,
+            themeMode = preferences.themeMode,
+            accentColorId = preferences.accentColorId,
+            fontSizeScale = preferences.fontSizeScale,
+            chatDensity = preferences.chatDensity,
+            fontStyle = preferences.fontStyle,
+            bubbleStyle = preferences.bubbleStyle,
+            showChatAvatars = preferences.showChatAvatars,
+            backgroundWaves = preferences.backgroundWaves,
+            highContrast = preferences.highContrast,
+            reduceMotion = preferences.reduceMotion,
+            hapticFeedbackEnabled = preferences.hapticFeedbackEnabled
+        ) {
+            val nexColors = LocalNexColors.current
             key(currentUser?.uid ?: "guest") {
                 Box(modifier = Modifier.fillMaxSize()) {
+                    val animDuration = if (preferences.reduceMotion) 0 else 210
                     AnimatedContent(
                         targetState = currentRoute,
                         transitionSpec = {
-                            fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(180))
+                            fadeIn(animationSpec = tween(animDuration)) togetherWith fadeOut(animationSpec = tween(animDuration))
                         },
-                        label = "route_transition"
+                        label = "clon_route_transition"
                     ) { route ->
-                        when (route) {
-                            NexRoute.Onboarding -> {
-                                OnboardingScreen(
-                                    currentUser = currentUser,
-                                    isAuthLoading = isAuthLoading,
-                                    authError = authError,
-                                    onGoogleSignInClick = { triggerGoogleSignIn(advanceToDashboard = true) },
-                                    onContinue = {
-                                        viewModel.completeOnboarding()
-                                        currentRoute = NexRoute.Dashboard
-                                    }
+                        ClonRouteContent(
+                            route = route,
+                            previousRoute = previousRoute,
+                            viewModel = viewModel,
+                            preferences = preferences,
+                            currentUser = currentUser,
+                            isAuthLoading = isAuthLoading,
+                            authError = authError,
+                            conversations = conversations,
+                            activeConvId = activeConvId,
+                            messages = messages,
+                            streamingText = streamingText,
+                            isSending = isSending,
+                            activeProvider = activeProvider,
+                            activeModelId = activeModelId,
+                            pendingAttachments = pendingAttachments,
+                            providerConfigs = providerConfigs,
+                            configuredKeysMap = configuredKeysMap,
+                            testingProvider = testingProvider,
+                            speakingMessageId = speakingMessageId,
+                            arenaSlots = arenaSlots,
+                            toolState = toolState,
+                            savedResponses = savedResponses,
+                            truncatedMessageIds = truncatedMessageIds,
+                            suggestedFollowUps = suggestedFollowUps,
+                            streamingReasoning = streamingReasoning,
+                            isSearchingWeb = isSearchingWeb,
+                            streamingCitations = streamingCitations,
+                            isTemporaryChat = isTemporaryChat,
+                            memorySavedNotice = memorySavedNotice,
+                            vaultRecoveryProviders = vaultRecoveryProviders,
+                            composerText = composerText,
+                            voiceDictationForTool = voiceDictationForTool,
+                            isListening = isListening,
+                            isVoicePaused = isVoicePaused,
+                            voiceElapsedSeconds = voiceElapsedSeconds,
+                            voiceAmplitudeHistory = voiceAmplitudeHistory,
+                            isCreateImageMode = isCreateImageMode,
+                            isAnalyzeCodeMode = isAnalyzeCodeMode,
+                            onComposerTextChange = { composerText = it },
+                            onClearVoiceDictationForTool = { voiceDictationForTool = "" },
+                            onToggleCreateImageMode = { isCreateImageMode = !isCreateImageMode },
+                            onToggleAnalyzeCodeMode = { isAnalyzeCodeMode = !isAnalyzeCodeMode },
+                            onSendChat = ::sendChatPromptFromComposer,
+                            onOpenDrawer = { isDrawerOpen = true },
+                            onOpenModelSelector = {
+                                modelSheetSaveAsDefault = false
+                                showModelSheet = true
+                            },
+                            onOpenDefaultModelSelector = {
+                                modelSheetSaveAsDefault = true
+                                showModelSheet = true
+                            },
+                            onAttachImageClick = {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
-                            }
-
-                            NexRoute.Dashboard -> {
-                                DashboardScreen(
-                                    preferences = preferences,
-                                    currentUser = currentUser,
-                                    activeProvider = activeProvider,
-                                    activeModelId = activeModelId,
-                                    composerText = composerText,
-                                    pendingAttachments = pendingAttachments,
-                                    isListening = isListening,
-                                    onComposerTextChange = { composerText = it },
-                                    onSendComposer = {
-                                        val textToSend = composerText
-                                        composerText = ""
-                                        viewModel.startNewConversation()
-                                        navigateTo(NexRoute.Chat)
-                                        viewModel.sendChatMessage(textToSend)
-                                    },
-                                    onAttachFileClick = { docPickerLauncher.launch(arrayOf("application/pdf", "text/plain", "*/*")) },
-                                    onAttachImageClick = {
-                                        photoPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
-                                    onRemoveAttachment = viewModel::removePendingAttachment,
-                                    onVoiceClick = ::handleVoiceClick,
-                                    onOpenModelSelector = { showModelSheet = true },
-                                    onOpenSpaceDesigner = {
-                                        viewModel.openTool(AiToolType.SPACE_DESIGNER)
-                                        navigateTo(NexRoute.ToolWorkspace(AiToolType.SPACE_DESIGNER))
-                                    },
-                                    onOpenTool = { tool ->
-                                        viewModel.openTool(tool)
-                                        navigateTo(NexRoute.ToolWorkspace(tool))
-                                    },
-                                    onOpenAllTools = { navigateTo(NexRoute.Tools) },
-                                    onOpenProvidersSettings = { navigateTo(NexRoute.ProvidersSettings) },
-                                    onOpenModelArena = { navigateTo(NexRoute.ModelArena) },
-                                    onOpenProfile = { navigateTo(NexRoute.Profile) },
-                                    onToggleDeepThinking = viewModel::toggleDeepThinking,
-                                    onToggleWebSearch = viewModel::toggleWebSearch,
-                                    onOpenLiveVoice = ::launchLiveVoiceWithPermission
-                                )
-                            }
-
-                            NexRoute.Chat -> {
-                                ChatScreen(
-                                    messages = messages,
-                                    conversations = conversations,
-                                    activeConversationId = activeConvId,
-                                    activeProvider = activeProvider,
-                                    activeModelId = activeModelId,
-                                    streamingText = streamingText,
-                                    isSending = isSending,
-                                    speakingMessageId = speakingMessageId,
-                                    composerText = composerText,
-                                    pendingAttachments = pendingAttachments,
-                                    isListening = isListening,
-                                    onBack = { navigateTo(NexRoute.Dashboard) },
-                                    onComposerTextChange = { composerText = it },
-                                    onSend = {
-                                        val textToSend = composerText
-                                        composerText = ""
-                                        viewModel.sendChatMessage(textToSend)
-                                    },
-                                    onNewChat = { viewModel.startNewConversation() },
-                                    onSelectConversation = viewModel::openConversation,
-                                    onRenameConversation = viewModel::renameConversation,
-                                    onDeleteConversation = viewModel::deleteConversation,
-                                    onAttachFileClick = { docPickerLauncher.launch(arrayOf("application/pdf", "text/plain", "*/*")) },
-                                    onAttachImageClick = {
-                                        photoPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
-                                    onRemoveAttachment = viewModel::removePendingAttachment,
-                                    onVoiceClick = ::handleVoiceClick,
-                                    onOpenModelSelector = { showModelSheet = true },
-                                    onOpenProvidersSettings = { navigateTo(NexRoute.ProvidersSettings) },
-                                    onOpenModelArena = { navigateTo(NexRoute.ModelArena) },
-                                    onFeedback = viewModel::setMessageFeedback,
-                                    onRegenerate = viewModel::regenerateResponse,
-                                    onQuickReply = { text -> viewModel.sendChatMessage(text) },
-                                    onSpeakToggle = viewModel::toggleSpeakMessage,
-                                    onBookmark = { msg ->
-                                        viewModel.bookmarkResponse(
-                                            title = msg.content.take(40),
-                                            content = msg.content,
-                                            providerId = msg.providerId,
-                                            modelId = msg.modelId,
-                                            category = "Chat"
-                                        )
-                                    },
-                                    truncatedMessageIds = truncatedMessageIds,
-                                    suggestedFollowUps = suggestedFollowUps,
-                                    onStop = viewModel::stopGeneration,
-                                    onContinue = viewModel::continueResponse,
-                                    onEditUserMessage = viewModel::editAndResendMessage,
-                                    onSwitchVersion = viewModel::switchMessageVersion,
-                                    onTransformResponse = viewModel::transformResponse,
-                                    onSelectFollowUp = { prompt -> viewModel.sendChatMessage(prompt) },
-                                    streamingReasoning = streamingReasoning,
-                                    isDeepThinking = preferences.deepThinkingEnabled,
-                                    isTemporaryChat = isTemporaryChat,
-                                    memorySavedNotice = memorySavedNotice,
-                                    onToggleDeepThinking = viewModel::toggleDeepThinking,
-                                    onToggleTemporaryChat = viewModel::toggleTemporaryChat,
-                                    onDismissMemoryNotice = viewModel::dismissMemoryNotice,
-                                    isSearchingWeb = isSearchingWeb,
-                                    streamingCitations = streamingCitations,
-                                    isWebSearch = preferences.webSearchEnabled,
-                                    onToggleWebSearch = viewModel::toggleWebSearch,
-                                    onOpenLiveVoice = ::launchLiveVoiceWithPermission
-                                )
-                            }
-
-                            NexRoute.Tools -> {
-                                ToolsHubScreen(
-                                    favoriteToolIds = preferences.favoriteAssistants,
-                                    onToggleFavorite = viewModel::toggleFavoriteAssistant,
-                                    onOpenTool = { tool ->
-                                        viewModel.openTool(tool)
-                                        navigateTo(NexRoute.ToolWorkspace(tool))
-                                    },
-                                    onOpenModelArena = { navigateTo(NexRoute.ModelArena) },
-                                    onOpenProviders = { navigateTo(NexRoute.ProvidersSettings) },
-                                    onOpenLiveVoice = ::launchLiveVoiceWithPermission
-                                )
-                            }
-
-                            NexRoute.Profile -> {
-                                ProfileSettingsScreen(
-                                    preferences = preferences,
-                                    currentUser = currentUser,
-                                    isAuthLoading = isAuthLoading,
-                                    authError = authError,
-                                    savedResponses = savedResponses,
-                                    onUpdateProfile = { name, email -> viewModel.updateProfile(name, email) },
-                                    onGoogleSignInClick = { triggerGoogleSignIn(advanceToDashboard = false) },
-                                    onSignOutClick = ::triggerSignOut,
-                                    onSetLanguage = viewModel::setLanguage,
-                                    onSetDarkTheme = viewModel::setDarkTheme,
-                                    onSetChatParams = viewModel::setChatParams,
-                                    onSetPrivacy = viewModel::setPrivacySettings,
-                                    onOpenProvidersSettings = { navigateTo(NexRoute.ProvidersSettings) },
-                                    onDeleteBookmark = viewModel::deleteBookmark,
-                                    onExportJson = viewModel::exportJsonBackup,
-                                    onClearHistory = viewModel::clearAllConversations,
-                                    onSetCustomInstructions = viewModel::setCustomInstructions,
-                                    onAddMemoryFact = viewModel::addManualMemory,
-                                    onRemoveMemoryFact = viewModel::removeMemoryItem,
-                                    onClearMemories = viewModel::clearAllMemories
-                                )
-                            }
-
-                            is NexRoute.ToolWorkspace -> {
-                                ToolWorkspaceScreen(
-                                    state = toolState,
-                                    activeProvider = activeProvider,
-                                    activeModelId = activeModelId,
-                                    pendingAttachments = pendingAttachments,
-                                    voiceInputText = voiceDictationForTool,
-                                    isListening = isListening,
-                                    onBack = { navigateTo(NexRoute.Tools) },
-                                    onOpenModelSelector = { showModelSheet = true },
-                                    onAttachImageClick = {
-                                        photoPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
-                                    onAttachFileClick = { docPickerLauncher.launch(arrayOf("application/pdf", "text/plain", "*/*")) },
-                                    onRemoveAttachment = viewModel::removePendingAttachment,
-                                    onVoiceClick = ::handleVoiceClick,
-                                    onRunPrompt = { promptText, genVisual ->
-                                        voiceDictationForTool = ""
-                                        viewModel.runToolPrompt(route.tool, promptText, pendingAttachments, genVisual)
-                                    },
-                                    onSpeakResult = { text -> viewModel.toggleSpeakMessage("tool_${route.tool.id}", text) },
-                                    onBookmarkResult = { title, content ->
-                                        viewModel.bookmarkResponse(title, content, activeProvider.id, activeModelId, route.tool.id)
-                                    }
-                                )
-                            }
-
-                            NexRoute.ModelArena -> {
-                                ModelArenaScreen(
-                                    arenaSlots = arenaSlots,
-                                    configuredKeysMap = configuredKeysMap,
-                                    onBack = { navigateTo(NexRoute.Tools) },
-                                    onRunArena = viewModel::runModelArenaComparison,
-                                    onSaveSession = viewModel::saveCurrentArenaSession
-                                )
-                            }
-
-                            NexRoute.ProvidersSettings -> {
-                                ProvidersSettingsScreen(
-                                    providerConfigs = providerConfigs,
-                                    testingProvider = testingProvider,
-                                    defaultProviderId = preferences.defaultProviderId,
-                                    defaultModelId = preferences.defaultModelId,
-                                    getApiKey = viewModel::getApiKeyMaskedOrRaw,
-                                    parseModels = viewModel::parseModels,
-                                    onSaveKey = viewModel::saveProviderKey,
-                                    onRemoveKey = viewModel::removeProviderKey,
-                                    onTestConnection = viewModel::testProviderConnection,
-                                    onSetEnabled = viewModel::setProviderEnabled,
-                                    onSelectModel = viewModel::selectActiveModel,
-                                    onBack = {
-                                        currentRoute = if (previousRoute == NexRoute.ProvidersSettings) NexRoute.Profile else previousRoute
-                                    },
-                                    vaultRecoveryProviders = vaultRecoveryProviders,
-                                    onDismissVaultWarning = viewModel::dismissVaultRecoveryWarning
-                                )
-                            }
-                        }
-                    }
-
-                    // Floating Bottom Navigation visible on top-level tabs (Explore, Tools, Profile)
-                    val showBottomNav = currentRoute == NexRoute.Dashboard ||
-                        currentRoute == NexRoute.Tools ||
-                        currentRoute == NexRoute.Profile
-
-                    if (showBottomNav) {
-                        val activeTab = when (currentRoute) {
-                            NexRoute.Dashboard -> MainTab.EXPLORE
-                            NexRoute.Tools -> MainTab.TOOLS
-                            NexRoute.Profile -> MainTab.PROFILE
-                            else -> MainTab.EXPLORE
-                        }
-                        FloatingBottomNav(
-                            selectedTab = activeTab,
-                            onSelectTab = { tab ->
-                                when (tab) {
-                                    MainTab.EXPLORE -> navigateTo(NexRoute.Dashboard)
-                                    MainTab.CHAT -> navigateTo(NexRoute.Chat)
-                                    MainTab.TOOLS -> navigateTo(NexRoute.Tools)
-                                    MainTab.PROFILE -> navigateTo(NexRoute.Profile)
+                            },
+                            onAttachFileClick = { docPickerLauncher.launch(arrayOf("application/pdf", "text/plain", "*/*")) },
+                            onCameraClick = ::handleCameraClick,
+                            onVoiceClick = ::handleVoiceClick,
+                            onCancelVoice = ::cancelInlineVoice,
+                            onTogglePauseVoice = ::togglePauseInlineVoice,
+                            onSendVoice = ::sendInlineVoice,
+                            onOpenLiveVoice = ::launchLiveVoiceWithPermission,
+                            onNavigateTo = ::navigateTo,
+                            onSetRoute = { target ->
+                                isDrawerOpen = false
+                                currentRoute = target
+                            },
+                            onSplashFinished = {
+                                currentRoute = if (preferences.hasCompletedOnboarding || currentUser != null) {
+                                    NexRoute.Chat
+                                } else {
+                                    NexRoute.Onboarding
                                 }
                             },
-                            modifier = Modifier.align(Alignment.BottomCenter)
+                            onGoogleSignIn = ::triggerGoogleSignIn,
+                            onEmailSignIn = ::triggerEmailSignIn,
+                            onEmailSignUp = ::triggerEmailSignUp,
+                            onForgotPassword = ::triggerForgotPassword,
+                            onSignOut = ::triggerSignOut,
+                            onDeleteAccount = ::triggerDeleteAccount
                         )
                     }
 
+                    // Slide-over Left Navigation Drawer matching Reference Image 10
+                    AnimatedVisibility(
+                        visible = isDrawerOpen,
+                        enter = fadeIn(tween(180)),
+                        exit = fadeOut(tween(180))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.34f))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { isDrawerOpen = false }
+                                )
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = isDrawerOpen,
+                        enter = slideInHorizontally(tween(240)) { -it },
+                        exit = slideOutHorizontally(tween(210)) { -it }
+                    ) {
+                        ClonNavigationDrawer(
+                            conversations = conversations,
+                            activeConversationId = activeConvId,
+                            isTemporaryChat = isTemporaryChat,
+                            currentUser = currentUser,
+                            userPhotoUrl = preferences.userPhotoUrl,
+                            onClose = { isDrawerOpen = false },
+                            onOpenProjects = { navigateTo(NexRoute.Tools) },
+                            onOpenLibrary = { navigateTo(NexRoute.Library) },
+                            onOpenBookmarks = { navigateTo(NexRoute.Bookmarks) },
+                            onToggleTemporaryChat = {
+                                viewModel.toggleTemporaryChat()
+                                isDrawerOpen = false
+                                currentRoute = NexRoute.Chat
+                            },
+                            onSelectConversation = { id ->
+                                viewModel.openConversation(id)
+                                isDrawerOpen = false
+                                currentRoute = NexRoute.Chat
+                            },
+                            onRenameConversation = viewModel::renameConversation,
+                            onDeleteConversation = viewModel::deleteConversation,
+                            onOpenAccount = { navigateTo(NexRoute.Account) },
+                            onOpenSettings = { navigateTo(NexRoute.Settings) }
+                        )
+                    }
+
+                    // Theme-aware Global Floating Status Notice Banner
                     AnimatedVisibility(
                         visible = !voiceStatusNotice.isNullOrBlank(),
                         enter = fadeIn(tween(180)) + slideInVertically { -it / 2 },
@@ -842,8 +986,8 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
                     ) {
                         Surface(
                             shape = RoundedCornerShape(16.dp),
-                            color = Color(0xEC1B130E),
-                            border = BorderStroke(1.dp, NexWarmGold.copy(alpha = 0.55f)),
+                            color = nexColors.glassFill,
+                            border = BorderStroke(1.dp, nexColors.accentPreset.primary.copy(alpha = 0.5f)),
                             shadowElevation = 8.dp,
                             modifier = Modifier
                                 .widthIn(max = 520.dp)
@@ -858,13 +1002,13 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
                                 Icon(
                                     imageVector = Icons.Rounded.Info,
                                     contentDescription = null,
-                                    tint = NexWarmGold,
+                                    tint = nexColors.accentPreset.primary,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
                                     text = voiceStatusNotice.orEmpty(),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White,
+                                    color = nexColors.textPrimary,
                                     modifier = Modifier.weight(1f)
                                 )
                                 IconButton(
@@ -874,7 +1018,7 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
                                         contentDescription = appStrings.cancelAction,
-                                        tint = Color(0xFFB8B4B0),
+                                        tint = nexColors.textSecondary,
                                         modifier = Modifier.size(15.dp)
                                     )
                                 }
@@ -882,6 +1026,7 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
                         }
                     }
 
+                    // Hands-Free Live Voice Overlay
                     AnimatedVisibility(
                         visible = liveVoiceState.isActive,
                         enter = fadeIn(tween(240)),
@@ -937,7 +1082,7 @@ private fun NexAiRoot(viewModel: NexAiViewModel) {
                             configuredKeysMap = configuredKeysMap,
                             parseModels = viewModel::parseModels,
                             onSelectModel = { provider, modelId ->
-                                viewModel.selectActiveModel(provider, modelId, saveAsDefault = false)
+                                viewModel.selectActiveModel(provider, modelId, saveAsDefault = modelSheetSaveAsDefault)
                             },
                             onOpenProvidersSettings = { navigateTo(NexRoute.ProvidersSettings) },
                             onDismiss = { showModelSheet = false }

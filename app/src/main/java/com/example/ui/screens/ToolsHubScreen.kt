@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Architecture
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Code
@@ -58,6 +59,7 @@ import com.example.R
 import com.example.ai.AiToolType
 import com.example.ui.components.DashboardAmbientBackground
 import com.example.ui.components.GlassCard
+import com.example.ui.components.PeachCircleIconButton
 import com.example.ui.localization.LocalAppStrings
 import com.example.ui.theme.LocalNexColors
 import com.example.ui.theme.NexEmberOrange
@@ -72,6 +74,7 @@ fun ToolsHubScreen(
     onOpenModelArena: () -> Unit,
     onOpenProviders: () -> Unit,
     onOpenLiveVoice: () -> Unit = {},
+    onBack: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -94,20 +97,28 @@ fun ToolsHubScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(bottom = 88.dp),
+                .padding(bottom = 24.dp),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    PeachCircleIconButton(
+                        onClick = onBack,
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = strings.back,
+                        size = 42.dp,
+                        iconSize = 20.dp,
+                        testTag = "tools_back_btn"
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = strings.toolsEcosystem,
-                            style = MaterialTheme.typography.headlineMedium,
+                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                             color = nexColors.textPrimary
                         )
                         Text(
@@ -125,7 +136,7 @@ fun ToolsHubScreen(
                         Text(
                             text = "12 APIs",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = NexWarmGold,
+                            color = nexColors.accentPreset.primary,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                         )
                     }
@@ -196,8 +207,8 @@ fun ToolsHubScreen(
                         .fillMaxWidth()
                         .testTag("tools_model_arena_card"),
                     shape = RoundedCornerShape(20.dp),
-                    fillColor = Color(0x9924182E),
-                    borderColor = NexPurpleGlow.copy(alpha = 0.65f),
+                    fillColor = if (nexColors.isDark) Color(0x9924182E) else nexColors.glassFill,
+                    borderColor = NexPurpleGlow.copy(alpha = 0.55f),
                     onClick = onOpenModelArena
                 ) {
                     Row(
@@ -222,15 +233,15 @@ fun ToolsHubScreen(
                             Text(
                                 text = strings.modelArena,
                                 style = MaterialTheme.typography.titleMedium,
-                                color = Color.White
+                                color = nexColors.textPrimary
                             )
                             Text(
                                 text = strings.arenaSubtitle,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.78f)
+                                color = nexColors.textSecondary
                             )
                         }
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = NexWarmGold)
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = nexColors.accentPreset.primary)
                     }
                 }
             }
@@ -242,8 +253,8 @@ fun ToolsHubScreen(
                         .fillMaxWidth()
                         .testTag("tools_live_voice_card"),
                     shape = RoundedCornerShape(20.dp),
-                    fillColor = Color(0x991E160F),
-                    borderColor = NexWarmGold.copy(alpha = 0.65f),
+                    fillColor = if (nexColors.isDark) Color(0x991E160F) else nexColors.glassFill,
+                    borderColor = nexColors.accentPreset.primary.copy(alpha = 0.55f),
                     onClick = onOpenLiveVoice
                 ) {
                     Row(
@@ -258,7 +269,7 @@ fun ToolsHubScreen(
                                 .size(48.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    Brush.linearGradient(colors = listOf(NexWarmGold, NexEmberOrange))
+                                    Brush.linearGradient(colors = listOf(nexColors.accentPreset.highlight, nexColors.accentPreset.primary))
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
@@ -268,15 +279,15 @@ fun ToolsHubScreen(
                             Text(
                                 text = strings.liveVoiceTitle,
                                 style = MaterialTheme.typography.titleMedium,
-                                color = Color.White
+                                color = nexColors.textPrimary
                             )
                             Text(
                                 text = strings.liveVoiceSubtitle,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.78f)
+                                color = nexColors.textSecondary
                             )
                         }
-                        Icon(Icons.Rounded.NorthEast, contentDescription = null, tint = NexWarmGold)
+                        Icon(Icons.Rounded.NorthEast, contentDescription = null, tint = nexColors.accentPreset.primary)
                     }
                 }
             }

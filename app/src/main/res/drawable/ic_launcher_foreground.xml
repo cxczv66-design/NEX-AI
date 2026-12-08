@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/nex_ai_launcher_fg"
+        android:drawable="@drawable/clon_ai_launcher_fg_1796735456761"
         android:gravity="center" />
 </layer-list>

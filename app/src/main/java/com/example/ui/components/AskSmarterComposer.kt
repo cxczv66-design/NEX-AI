@@ -1,27 +1,24 @@
 package com.example.ui.components
 
-import androidx.compose.animation.core.EaseInOutSine
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,17 +28,24 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.Psychology
-import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,14 +54,19 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,390 +75,393 @@ import androidx.compose.ui.unit.sp
 import com.example.ai.AiAttachment
 import com.example.ui.localization.LocalAppStrings
 import com.example.ui.theme.LocalNexColors
-import com.example.ui.theme.NexEmberOrange
-import com.example.ui.theme.NexUpgradeOrange
-import com.example.ui.theme.NexWarmGold
 
 @Composable
 fun AskSmarterComposer(
     text: String,
     onTextChange: (String) -> Unit,
     onSend: () -> Unit,
-    onPlusClick: () -> Unit,
+    onPlusClick: () -> Unit = {},
+    onCameraClick: () -> Unit = {},
     onAttachFileClick: () -> Unit,
     onAttachImageClick: () -> Unit,
-    onToolsClick: () -> Unit,
+    onToolsClick: () -> Unit = {},
     onVoiceClick: () -> Unit,
-    onUpgradeClick: () -> Unit,
+    onUpgradeClick: () -> Unit = {},
     modifier: Modifier = Modifier,
     attachments: List<AiAttachment> = emptyList(),
     onRemoveAttachment: (String) -> Unit = {},
     isListening: Boolean = false,
+    isVoicePaused: Boolean = false,
+    voiceElapsedSeconds: Int = 0,
+    voiceAmplitudeHistory: List<Float> = emptyList(),
+    onCancelVoice: () -> Unit = {},
+    onTogglePauseVoice: () -> Unit = {},
+    onSendVoice: () -> Unit = {},
     isSending: Boolean = false,
     onStop: () -> Unit = {},
     isDeepThinking: Boolean = false,
     onToggleDeepThinking: (() -> Unit)? = null,
     isWebSearch: Boolean = false,
-    onToggleWebSearch: (() -> Unit)? = null
+    onToggleWebSearch: (() -> Unit)? = null,
+    isCreateImageMode: Boolean = false,
+    onToggleCreateImageMode: (() -> Unit)? = null,
+    isAnalyzeCodeMode: Boolean = false,
+    onToggleAnalyzeCodeMode: (() -> Unit)? = null,
+    onOpenLiveVoice: (() -> Unit)? = null
 ) {
     val strings = LocalAppStrings.current
     val nexColors = LocalNexColors.current
+    var showPlusMenu by remember { mutableStateOf(false) }
 
     val sendReady = !isSending && (text.isNotBlank() || attachments.isNotEmpty())
-    val sendInteraction = remember { MutableInteractionSource() }
-    val sendPressed by sendInteraction.collectIsPressedAsState()
-    val sendScale by animateFloatAsState(
-        targetValue = if (sendPressed) 0.90f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-        label = "send_scale"
-    )
+    val accent = nexColors.accentPreset.primary
 
-    val micPulse = if (isListening) {
-        val transition = rememberInfiniteTransition(label = "mic_pulse")
-        val p by transition.animateFloat(
-            initialValue = 0.92f,
-            targetValue = 1.12f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(550, easing = EaseInOutSine),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "mic_scale"
-        )
-        p
-    } else 1f
-
-    GlassCard(
+    Column(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(26.dp),
-        fillColor = if (nexColors.isDark) Color(0xA619120E) else Color(0xEBFFFFFF),
-        borderColor = nexColors.glassBorder
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        // Floating 2x3 + Action Popover matching Reference Image 4
+        AnimatedVisibility(
+            visible = showPlusMenu && !isListening,
+            enter = fadeIn() + scaleIn(transformOrigin = TransformOrigin(0.15f, 1f)) + slideInVertically { it / 4 },
+            exit = fadeOut() + scaleOut(transformOrigin = TransformOrigin(0.15f, 1f)) + slideOutVertically { it / 4 }
         ) {
-            // Top bar: "Ask Smarter" + glowing "Upgrade" pill
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier.fillMaxWidth(0.90f)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = nexColors.glassFill,
+                    border = BorderStroke(1.dp, nexColors.glassBorderSubtle),
+                    shadowElevation = 10.dp,
+                    modifier = Modifier.testTag("composer_plus_popover")
                 ) {
-                    Box(
+                    Column(
                         modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(NexWarmGold)
-                    )
-                    Text(
-                        text = strings.askSmarter,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = nexColors.textPrimary
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .padding(start = 8.dp)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (onToggleWebSearch != null) {
-                        val webAccent = Color(0xFF38BDF8)
-                        Surface(
-                            onClick = onToggleWebSearch,
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isWebSearch) webAccent.copy(alpha = 0.20f) else Color(0x22FFFFFF),
-                            border = BorderStroke(
-                                1.dp,
-                                if (isWebSearch) webAccent.copy(alpha = 0.78f) else nexColors.glassBorderSubtle
-                            ),
-                            modifier = Modifier.testTag("composer_web_search_btn")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Public,
-                                    contentDescription = strings.webSearchLabel,
-                                    tint = if (isWebSearch) webAccent else nexColors.textSecondary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = strings.webSearchLabel,
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontSize = 11.5.sp,
-                                        fontWeight = if (isWebSearch) FontWeight.SemiBold else FontWeight.Medium
-                                    ),
-                                    color = if (isWebSearch) webAccent else nexColors.textSecondary
-                                )
-                            }
-                        }
-                    }
-
-                    if (onToggleDeepThinking != null) {
-                        Surface(
-                            onClick = onToggleDeepThinking,
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isDeepThinking) NexWarmGold.copy(alpha = 0.22f) else Color(0x22FFFFFF),
-                            border = BorderStroke(
-                                1.dp,
-                                if (isDeepThinking) NexWarmGold.copy(alpha = 0.72f) else nexColors.glassBorderSubtle
-                            ),
-                            modifier = Modifier.testTag("composer_deep_think_btn")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Psychology,
-                                    contentDescription = strings.deepThinkLabel,
-                                    tint = if (isDeepThinking) NexWarmGold else nexColors.textSecondary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = strings.deepThinkLabel,
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontSize = 11.5.sp,
-                                        fontWeight = if (isDeepThinking) FontWeight.SemiBold else FontWeight.Medium
-                                    ),
-                                    color = if (isDeepThinking) NexWarmGold else nexColors.textSecondary
-                                )
-                            }
-                        }
-                    }
-
-                    Surface(
-                        onClick = onUpgradeClick,
-                        shape = RoundedCornerShape(12.dp),
-                        color = NexUpgradeOrange.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, NexUpgradeOrange.copy(alpha = 0.45f)),
-                        modifier = Modifier.testTag("composer_upgrade_btn")
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text(
-                            text = strings.upgrade,
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = NexUpgradeOrange,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-            }
-
-            // Attachment chips row when images/PDFs attached
-            if (attachments.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    attachments.forEach { att ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = Color(0x38FFFFFF),
-                            border = BorderStroke(1.dp, NexWarmGold.copy(alpha = 0.40f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            ComposerMenuOption(
+                                icon = Icons.Outlined.CameraAlt,
+                                label = strings.cameraMenuLabel,
+                                active = false,
+                                onClick = {
+                                    showPlusMenu = false
+                                    onCameraClick()
+                                },
+                                modifier = Modifier.weight(1f),
+                                testTag = "menu_camera_btn"
+                            )
+                            ComposerMenuOption(
+                                icon = Icons.Outlined.Public,
+                                label = strings.webSearchMenuLabel,
+                                active = isWebSearch,
+                                onClick = {
+                                    showPlusMenu = false
+                                    onToggleWebSearch?.invoke()
+                                },
+                                modifier = Modifier.weight(1f),
+                                testTag = "composer_web_search_btn"
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            ComposerMenuOption(
+                                icon = Icons.Outlined.Image,
+                                label = strings.galleryMenuLabel,
+                                active = false,
+                                onClick = {
+                                    showPlusMenu = false
+                                    onAttachImageClick()
+                                },
+                                modifier = Modifier.weight(1f),
+                                testTag = "composer_attach_image_btn"
+                            )
+                            ComposerMenuOption(
+                                icon = Icons.Outlined.AutoAwesome,
+                                label = strings.createImageMenuLabel,
+                                active = isCreateImageMode,
+                                onClick = {
+                                    showPlusMenu = false
+                                    onToggleCreateImageMode?.invoke()
+                                },
+                                modifier = Modifier.weight(1f),
+                                testTag = "menu_create_image_btn"
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            ComposerMenuOption(
+                                icon = Icons.Outlined.Description,
+                                label = strings.filesMenuLabel,
+                                active = false,
+                                onClick = {
+                                    showPlusMenu = false
+                                    onAttachFileClick()
+                                },
+                                modifier = Modifier.weight(1f),
+                                testTag = "composer_attach_file_btn"
+                            )
+                            ComposerMenuOption(
+                                icon = Icons.Outlined.Code,
+                                label = strings.analyzeCodeMenuLabel,
+                                active = isAnalyzeCodeMode,
+                                onClick = {
+                                    showPlusMenu = false
+                                    onToggleAnalyzeCodeMode?.invoke()
+                                },
+                                modifier = Modifier.weight(1f),
+                                testTag = "menu_analyze_code_btn"
+                            )
+                        }
+
+                        if (onToggleDeepThinking != null || onOpenLiveVoice != null) {
+                            HorizontalDivider(color = nexColors.glassBorderSubtle, thickness = 0.7.dp)
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    imageVector = if (att.isImage) Icons.Rounded.Image else Icons.Rounded.AttachFile,
-                                    contentDescription = null,
-                                    tint = NexWarmGold,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = att.displayName,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = nexColors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.width(88.dp)
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Remove attachment",
-                                    tint = nexColors.textSecondary,
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clickable { onRemoveAttachment(att.id) }
-                                )
+                                if (onToggleDeepThinking != null) {
+                                    Surface(
+                                        onClick = {
+                                            showPlusMenu = false
+                                            onToggleDeepThinking()
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = if (isDeepThinking) accent.copy(alpha = 0.16f) else nexColors.peachCircle,
+                                        border = if (isDeepThinking) BorderStroke(1.dp, accent) else null,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("composer_deep_think_btn")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Psychology,
+                                                contentDescription = null,
+                                                tint = if (isDeepThinking) accent else nexColors.textPrimary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = strings.deepThinkLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (isDeepThinking) accent else nexColors.textPrimary
+                                            )
+                                        }
+                                    }
+                                }
+                                if (onOpenLiveVoice != null) {
+                                    Surface(
+                                        onClick = {
+                                            showPlusMenu = false
+                                            onOpenLiveVoice()
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = nexColors.peachCircle,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("menu_live_voice_btn")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.GraphicEq,
+                                                contentDescription = null,
+                                                tint = accent,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = strings.liveVoiceTitle,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = nexColors.textPrimary
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
+        }
 
-            // Input Field
-            Box(
+        // Active modes or attachment chips above the composer pill
+        val hasModeChips = isWebSearch || isCreateImageMode || isAnalyzeCodeMode || isDeepThinking
+        if (attachments.isNotEmpty() || hasModeChips) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 38.dp, max = 110.dp),
-                contentAlignment = Alignment.CenterStart
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (text.isEmpty()) {
-                    Text(
-                        text = strings.typeYourMessage,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = nexColors.textMuted
+                if (isWebSearch && onToggleWebSearch != null) {
+                    ActiveModeChip(
+                        icon = Icons.Outlined.Public,
+                        label = strings.webSearchMenuLabel,
+                        onClear = onToggleWebSearch
                     )
                 }
-                BasicTextField(
-                    value = text,
-                    onValueChange = onTextChange,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = nexColors.textPrimary),
-                    cursorBrush = SolidColor(NexWarmGold),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("ask_smarter_input")
-                )
-            }
-
-            // Bottom Action Row: [+  📎  🖼  ✨]   ...   [🎙  ➤]
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = onPlusClick,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(40.dp)
-                            .testTag("composer_plus_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "New prompt or image",
-                            tint = nexColors.textSecondary,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onAttachFileClick,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(40.dp)
-                            .testTag("composer_attach_file_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AttachFile,
-                            contentDescription = "Attach PDF or file",
-                            tint = nexColors.textSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onAttachImageClick,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(40.dp)
-                            .testTag("composer_attach_image_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Image,
-                            contentDescription = "Attach image",
-                            tint = nexColors.textSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onToolsClick,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(40.dp)
-                            .testTag("composer_tools_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = "Select AI provider or tool",
-                            tint = NexWarmGold,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                if (isCreateImageMode && onToggleCreateImageMode != null) {
+                    ActiveModeChip(
+                        icon = Icons.Outlined.AutoAwesome,
+                        label = strings.createImageMenuLabel,
+                        onClear = onToggleCreateImageMode
+                    )
                 }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // Mic button with animated listening halo
+                if (isAnalyzeCodeMode && onToggleAnalyzeCodeMode != null) {
+                    ActiveModeChip(
+                        icon = Icons.Outlined.Code,
+                        label = strings.analyzeCodeMenuLabel,
+                        onClear = onToggleAnalyzeCodeMode
+                    )
+                }
+                if (isDeepThinking && onToggleDeepThinking != null) {
+                    ActiveModeChip(
+                        icon = Icons.Outlined.Psychology,
+                        label = strings.deepThinkLabel,
+                        onClear = onToggleDeepThinking
+                    )
+                }
+                attachments.forEach { att ->
                     Surface(
-                        onClick = onVoiceClick,
-                        modifier = Modifier
-                            .graphicsLayer {
-                                scaleX = micPulse
-                                scaleY = micPulse
-                            }
-                            .minimumInteractiveComponentSize()
-                            .size(44.dp)
-                            .testTag("composer_voice_btn"),
-                        shape = CircleShape,
-                        color = if (isListening) NexEmberOrange.copy(alpha = 0.40f) else Color(0x2EFFFFFF),
-                        border = BorderStroke(
-                            1.dp,
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    if (isListening) NexWarmGold else Color.White.copy(alpha = 0.42f),
-                                    if (isListening) NexEmberOrange else nexColors.glassBorderSubtle
-                                )
-                            )
-                        )
+                        shape = RoundedCornerShape(14.dp),
+                        color = nexColors.glassFill,
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Icon(
-                                imageVector = if (isListening) Icons.Rounded.GraphicEq else Icons.Rounded.Mic,
-                                contentDescription = "Voice input",
-                                tint = if (isListening) NexWarmGold else nexColors.textPrimary,
-                                modifier = Modifier.size(20.dp)
+                                imageVector = if (att.isImage) Icons.Rounded.Image else Icons.Rounded.AttachFile,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = att.displayName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = nexColors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.width(88.dp)
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Remove attachment",
+                                tint = nexColors.textSecondary,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable { onRemoveAttachment(att.id) }
                             )
                         }
                     }
+                }
+            }
+        }
 
-                    // High-gloss 3D Spherical Molten Orange Send / Stop Button
-                    val actionBrush = when {
-                        isSending -> Brush.radialGradient(
-                            colors = listOf(
-                                Color(0xFFFF8A73),
-                                Color(0xFFD93F2B),
-                                Color(0xFF8C1D13)
+        // Main Pill Container: switches cleanly between Inline Voice Recording Bar (Image 3) & Text Pill (Image 1)
+        Surface(
+            shape = RoundedCornerShape(30.dp),
+            color = nexColors.glassFill,
+            border = BorderStroke(1.dp, nexColors.glassBorderSubtle),
+            shadowElevation = if (nexColors.isDark) 0.dp else 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            if (isListening) {
+                InlineVoiceRecordingBar(
+                    isPaused = isVoicePaused,
+                    elapsedSeconds = voiceElapsedSeconds,
+                    amplitudes = voiceAmplitudeHistory,
+                    onCancel = onCancelVoice,
+                    onTogglePause = onTogglePauseVoice,
+                    onSendVoice = onSendVoice
+                )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PeachCircleIconButton(
+                        onClick = {
+                            showPlusMenu = !showPlusMenu
+                            onPlusClick()
+                        },
+                        icon = if (showPlusMenu) Icons.Rounded.Close else Icons.Rounded.Add,
+                        contentDescription = "Tools and attachments",
+                        size = 40.dp,
+                        iconSize = 21.dp,
+                        tint = if (showPlusMenu) accent else nexColors.textPrimary,
+                        testTag = "composer_plus_btn"
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 36.dp, max = 112.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (text.isEmpty()) {
+                            Text(
+                                text = when {
+                                    isCreateImageMode -> "${strings.createImageMenuLabel}..."
+                                    isAnalyzeCodeMode -> "${strings.analyzeCodeMenuLabel}..."
+                                    else -> strings.messagePlaceholder
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = nexColors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                        }
+                        BasicTextField(
+                            value = text,
+                            onValueChange = onTextChange,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = nexColors.textPrimary),
+                            cursorBrush = SolidColor(accent),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ask_smarter_input")
                         )
-                        sendReady -> Brush.radialGradient(
-                            colors = listOf(
-                                Color(0xFFFFBE73),
-                                Color(0xFFF2822E),
-                                Color(0xFFB34410)
-                            )
-                        )
-                        else -> Brush.radialGradient(
-                            colors = listOf(
-                                Color(0xFF9C5E32),
-                                Color(0xFF5A3118)
-                            )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            showPlusMenu = false
+                            onVoiceClick()
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(38.dp)
+                            .testTag("composer_voice_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Mic,
+                            contentDescription = "Voice input",
+                            tint = nexColors.textPrimary,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
 
@@ -457,43 +469,211 @@ fun AskSmarterComposer(
                     Surface(
                         onClick = if (isSending) onStop else onSend,
                         enabled = actionEnabled,
-                        interactionSource = sendInteraction,
-                        modifier = Modifier
-                            .graphicsLayer {
-                                scaleX = sendScale
-                                scaleY = sendScale
-                            }
-                            .minimumInteractiveComponentSize()
-                            .size(44.dp)
-                            .testTag(if (isSending) "composer_stop_btn" else "composer_send_btn"),
                         shape = CircleShape,
-                        color = Color.Transparent,
-                        border = BorderStroke(
-                            1.dp,
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    Color(0xBBFFE4BF),
-                                    Color(0x55FF8E42)
-                                )
-                            )
-                        )
+                        color = if (isSending) {
+                            Color(0xFFD93F2B)
+                        } else if (sendReady) {
+                            accent
+                        } else {
+                            nexColors.accentPreset.highlight.copy(alpha = 0.72f)
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(40.dp)
+                            .testTag(if (isSending) "composer_stop_btn" else "composer_send_btn")
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .background(actionBrush, CircleShape)
-                                .border(0.5.dp, Color.White.copy(alpha = 0.25f), CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = if (isSending) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.Send,
+                                imageVector = if (isSending) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
                                 contentDescription = if (isSending) strings.stopGenerating else strings.send,
-                                tint = Color.White.copy(alpha = if (actionEnabled) 1f else 0.72f),
-                                modifier = Modifier.size(19.dp)
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun InlineVoiceRecordingBar(
+    isPaused: Boolean,
+    elapsedSeconds: Int,
+    amplitudes: List<Float>,
+    onCancel: () -> Unit,
+    onTogglePause: () -> Unit,
+    onSendVoice: () -> Unit
+) {
+    val nexColors = LocalNexColors.current
+    val accent = nexColors.accentPreset.primary
+    val minutes = elapsedSeconds / 60
+    val seconds = elapsedSeconds % 60
+    val timerText = "$minutes:${seconds.toString().padStart(2, '0')}"
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 7.dp)
+            .testTag("inline_voice_recording_bar"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        PeachCircleIconButton(
+            onClick = onCancel,
+            icon = Icons.Rounded.Close,
+            contentDescription = "Cancel voice recording",
+            size = 40.dp,
+            iconSize = 20.dp,
+            testTag = "voice_cancel_btn"
+        )
+
+        // Orange vertical waveform bars matching Reference Image 3
+        Canvas(
+            modifier = Modifier
+                .weight(1f)
+                .height(34.dp)
+                .padding(horizontal = 4.dp)
+        ) {
+            val barCount = 26
+            val barWidth = 3.dp.toPx()
+            val spacing = (size.width - barCount * barWidth) / (barCount - 1).coerceAtLeast(1)
+            val centerY = size.height / 2f
+            val minH = 4.dp.toPx()
+            val maxH = size.height * 0.90f
+
+            for (i in 0 until barCount) {
+                val sample = if (amplitudes.isNotEmpty()) {
+                    val idx = (i * amplitudes.size / barCount).coerceIn(0, amplitudes.lastIndex)
+                    amplitudes[idx].coerceIn(0.08f, 1f)
+                } else {
+                    if (i % 3 == 0) 0.35f else 0.14f
+                }
+                val h = minH + (maxH - minH) * sample
+                val x = i * (barWidth + spacing)
+                drawRoundRect(
+                    color = if (isPaused) accent.copy(alpha = 0.45f) else accent,
+                    topLeft = Offset(x, centerY - h / 2f),
+                    size = Size(barWidth, h),
+                    cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                )
+            }
+        }
+
+        Text(
+            text = timerText,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontWeight = FontWeight.Medium,
+                fontSize = 14.sp
+            ),
+            color = nexColors.textPrimary
+        )
+
+        PeachCircleIconButton(
+            onClick = onTogglePause,
+            icon = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+            contentDescription = if (isPaused) "Resume recording" else "Pause recording",
+            size = 40.dp,
+            iconSize = 20.dp,
+            testTag = "voice_pause_btn"
+        )
+
+        Surface(
+            onClick = onSendVoice,
+            shape = CircleShape,
+            color = accent,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .size(40.dp)
+                .testTag("voice_send_btn")
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.ArrowUpward,
+                    contentDescription = "Send voice message",
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComposerMenuOption(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    testTag: String = ""
+) {
+    val nexColors = LocalNexColors.current
+    val accent = nexColors.accentPreset.primary
+
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (active) accent.copy(alpha = 0.12f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 4.dp)
+            .then(if (testTag.isNotEmpty()) Modifier.testTag(testTag) else Modifier),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        PeachCircleIcon(
+            icon = icon,
+            contentDescription = label,
+            size = 38.dp,
+            iconSize = 19.dp,
+            tint = if (active) accent else nexColors.textPrimary
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                fontSize = 14.sp
+            ),
+            color = if (active) accent else nexColors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ActiveModeChip(
+    icon: ImageVector,
+    label: String,
+    onClear: () -> Unit
+) {
+    val nexColors = LocalNexColors.current
+    val accent = nexColors.accentPreset.primary
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = accent.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = accent
+            )
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Disable $label",
+                tint = accent,
+                modifier = Modifier
+                    .size(15.dp)
+                    .clickable(onClick = onClear)
+            )
         }
     }
 }

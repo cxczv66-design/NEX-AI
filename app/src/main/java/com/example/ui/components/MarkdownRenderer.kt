@@ -60,6 +60,7 @@ private sealed interface MarkdownBlock {
     data class Bullet(val text: String, val index: String? = null) : MarkdownBlock
     data class CodeBlock(val language: String, val code: String) : MarkdownBlock
     data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
+    data class ImageBlock(val query: String, val alt: String, val caption: String) : MarkdownBlock
 }
 
 @Composable
@@ -140,6 +141,13 @@ fun MarkdownRenderer(
                     }
                     is MarkdownBlock.TableBlock -> {
                         MarkdownTableCard(headers = block.headers, rows = block.rows)
+                    }
+                    is MarkdownBlock.ImageBlock -> {
+                        ReplyImageCard(
+                            query = block.query,
+                            alt = block.alt,
+                            caption = block.caption
+                        )
                     }
                 }
             }
@@ -256,21 +264,21 @@ private fun MarkdownTableCard(headers: List<String>, rows: List<List<String>>) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0x66120E0C))
+            .background(if (nexColors.isDark) Color(0x66120E0C) else Color(0xFFFAF1E8))
             .border(1.dp, nexColors.glassBorderSubtle, RoundedCornerShape(12.dp))
             .horizontalScroll(rememberScrollState())
             .padding(8.dp)
     ) {
         Row(
             modifier = Modifier
-                .background(Color(0x44F5A24B), RoundedCornerShape(8.dp))
+                .background(nexColors.peachCircle, RoundedCornerShape(8.dp))
                 .padding(vertical = 6.dp, horizontal = 8.dp)
         ) {
             headers.forEach { header ->
                 Text(
                     text = header,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    color = NexWarmGold,
+                    color = nexColors.warmAccent,
                     modifier = Modifier.width(120.dp).padding(end = 8.dp)
                 )
             }
@@ -358,6 +366,19 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
             continue
         }
 
+        // Image tag: ![alt](query_or_caption)
+        val imgMatch = Regex("^!\\[([^\\]]*)\\]\\(([^)]+)\\)$").find(trimmed)
+        if (imgMatch != null) {
+            val alt = imgMatch.groupValues[1].trim()
+            val target = imgMatch.groupValues[2].trim()
+            val query = if (target.startsWith("http", ignoreCase = true)) alt.ifBlank { target } else target
+            if (query.isNotBlank()) {
+                blocks.add(MarkdownBlock.ImageBlock(query = query, alt = alt, caption = alt))
+                i++
+                continue
+            }
+        }
+
         // Paragraph accumulation
         val para = mutableListOf(trimmed)
         i++
@@ -365,7 +386,7 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
             val next = lines[i].trim()
             if (next.isEmpty() || next.startsWith("```") || next.startsWith("#") ||
                 next.startsWith("- ") || next.startsWith("* ") || next.startsWith("|") ||
-                next.matches(Regex("^\\d+\\.\\s+.*"))
+                next.startsWith("![") || next.matches(Regex("^\\d+\\.\\s+.*"))
             ) {
                 break
             }
@@ -396,7 +417,7 @@ private fun parseInlineStyles(text: String, accent: Color): AnnotatedString = bu
                     SpanStyle(
                         fontFamily = FontFamily.Monospace,
                         color = accent,
-                        background = Color(0x33FFFFFF)
+                        background = accent.copy(alpha = 0.12f)
                     )
                 ) {
                     append(" ${token.removeSurrounding("`")} ")

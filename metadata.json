@@ -1,6 +1,6 @@
 {
-  "name": "Nex AI",
-  "description": "Multi-provider AI platform with dark glassmorphism UI, chat, tools, and model arena",
+  "name": "Clon ai",
+  "description": "Warm editorial AI assistant supporting 12 leading AI platforms, Live Voice Studio, web search, and interactive artifacts",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
