@@ -47,6 +47,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
@@ -56,10 +57,10 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NorthEast
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -81,6 +82,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -99,6 +101,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -118,17 +121,21 @@ import com.example.data.local.MessageVersionsCodec
 import com.example.ui.components.ArtifactCanvasDialog
 import com.example.ui.components.AskSmarterComposer
 import com.example.ui.components.ChatAmbientBackground
+import com.example.ui.components.ClonAiLogoMark
+import com.example.ui.components.ClonAiWordmark
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassCircleButton
 import com.example.ui.components.MarkdownRenderer
 import com.example.ui.components.NexAiBotAvatar
 import com.example.ui.components.ProviderLogoBadge
+import com.example.ui.components.ReplyActionChips
 import com.example.ui.localization.LocalAppStrings
 import com.example.ui.theme.LocalNexColors
 import com.example.ui.theme.NexEmberOrange
 import com.example.ui.theme.NexError
 import com.example.ui.theme.NexSuccess
 import com.example.ui.theme.NexWarmGold
+import com.example.ui.theme.PlayfairDisplayFontFamily
 import kotlinx.coroutines.delay
 import java.io.File
 
@@ -165,6 +172,14 @@ fun ChatScreen(
     onSpeakToggle: (String, String) -> Unit,
     onBookmark: (MessageEntity) -> Unit,
     modifier: Modifier = Modifier,
+    onOpenDrawer: () -> Unit = onBack,
+    onCameraClick: () -> Unit = {},
+    isVoicePaused: Boolean = false,
+    voiceElapsedSeconds: Int = 0,
+    voiceAmplitudeHistory: List<Float> = emptyList(),
+    onCancelVoice: () -> Unit = {},
+    onTogglePauseVoice: () -> Unit = {},
+    onSendVoice: () -> Unit = {},
     truncatedMessageIds: Set<String> = emptySet(),
     suggestedFollowUps: List<String> = emptyList(),
     onStop: () -> Unit = {},
@@ -173,7 +188,7 @@ fun ChatScreen(
     onSwitchVersion: (String, Int) -> Unit = { _, _ -> },
     onTransformResponse: (MessageEntity, ResponseTransformMode) -> Unit = { _, _ -> },
     onSelectFollowUp: (String) -> Unit = {},
-    onQuickReply: (String) -> Unit = {}, // <--- تم إضافة المعامل هنا لحل مشكلة الـ Build
+    onQuickReply: ((String) -> Unit)? = null,
     streamingReasoning: String = "",
     isDeepThinking: Boolean = false,
     isTemporaryChat: Boolean = false,
@@ -185,12 +200,19 @@ fun ChatScreen(
     streamingCitations: List<WebCitation> = emptyList(),
     isWebSearch: Boolean = false,
     onToggleWebSearch: () -> Unit = {},
+    isCreateImageMode: Boolean = false,
+    onToggleCreateImageMode: () -> Unit = {},
+    isAnalyzeCodeMode: Boolean = false,
+    onToggleAnalyzeCodeMode: () -> Unit = {},
+    autoScrollChat: Boolean = true,
     onOpenLiveVoice: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val nexColors = LocalNexColors.current
+    val accent = nexColors.accentPreset.primary
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
+    val dispatchFollowUp = onQuickReply ?: onSelectFollowUp
 
     var showHistorySheet by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<ConversationEntity?>(null) }
@@ -216,12 +238,20 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(messages.size, streamingText, suggestedFollowUps.size) {
-        if (messages.isNotEmpty() || streamingText != null) {
+    LaunchedEffect(messages.size, streamingText, suggestedFollowUps.size, autoScrollChat) {
+        if (autoScrollChat && (messages.isNotEmpty() || streamingText != null)) {
             val extraItems = (if (streamingText != null) 1 else 0) +
                 (if (!isSending && streamingText == null && suggestedFollowUps.isNotEmpty()) 1 else 0)
             val targetIdx = (messages.size + extraItems).coerceAtLeast(0)
             if (targetIdx > 0) listState.animateScrollToItem(targetIdx - 1)
+        }
+    }
+
+    val modelBadgeLabel = remember(activeProvider, activeModelId, strings.clonProLabel) {
+        if (activeProvider == AiProviderId.GEMINI && activeModelId == "gemini-4-hydrogen") {
+            strings.clonProLabel
+        } else {
+            AiProviderRegistry.displayNameForModel(activeProvider, activeModelId)
         }
     }
 
@@ -233,143 +263,108 @@ fun ChatScreen(
                 .navigationBarsPadding()
                 .imePadding()
         ) {
-            // Top Header: [<]  "Chat AI / Animated Model Pill"  [⋮]
+            // Top Header: [☰]   [Clon Pro v]   [📝] (matching Reference Images 1, 3, 4)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                GlassCircleButton(
-                    onClick = onBack,
-                    size = 44.dp,
-                    testTag = "chat_back_btn"
+                IconButton(
+                    onClick = onOpenDrawer,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(48.dp)
+                        .testTag("chat_menu_drawer_btn")
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = strings.back,
+                        imageVector = Icons.Rounded.Menu,
+                        contentDescription = strings.conversations,
                         tint = nexColors.textPrimary,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(26.dp)
                     )
                 }
 
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable(onClick = onOpenModelSelector)
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                        .testTag("chat_model_switcher")
+                Surface(
+                    onClick = onOpenModelSelector,
+                    shape = RoundedCornerShape(50),
+                    color = nexColors.glassFill,
+                    border = BorderStroke(1.dp, nexColors.glassBorderSubtle),
+                    shadowElevation = if (nexColors.isDark) 0.dp else 1.dp,
+                    modifier = Modifier.testTag("chat_model_switcher")
                 ) {
-                    Text(
-                        text = strings.chatAiTitle,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = nexColors.textPrimary
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0x36FFFFFF),
-                        border = BorderStroke(
-                            1.dp,
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    activeProvider.accentColor.copy(alpha = 0.60f),
-                                    nexColors.glassBorderSubtle
-                                )
-                            )
-                        )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            ProviderLogoBadge(
-                                provider = activeProvider,
-                                size = 18.dp,
-                                isActive = isSending,
-                                animated = isSending
-                            )
-                            Text(
-                                text = AiProviderRegistry.displayNameForModel(activeProvider, activeModelId),
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                color = nexColors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = "Switch model",
-                                tint = nexColors.textSecondary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
+                        Text(
+                            text = modelBadgeLabel,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = nexColors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Switch model",
+                            tint = nexColors.textSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                 }
 
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Surface(
-                        onClick = onOpenLiveVoice,
-                        shape = CircleShape,
-                        color = NexWarmGold.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, NexWarmGold.copy(alpha = 0.72f)),
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("chat_live_voice_btn")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.GraphicEq,
-                                contentDescription = strings.liveVoiceTitle,
-                                tint = NexWarmGold,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
-
-                    Surface(
-                        onClick = onToggleTemporaryChat,
-                        shape = CircleShape,
-                        color = if (isTemporaryChat) NexEmberOrange.copy(alpha = 0.24f) else Color(0x28FFFFFF),
-                        border = BorderStroke(
-                            1.dp,
-                            if (isTemporaryChat) NexEmberOrange.copy(alpha = 0.8f) else nexColors.glassBorderSubtle
-                        ),
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("chat_temp_toggle_btn")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
+                    if (messages.isNotEmpty() || isTemporaryChat) {
+                        IconButton(
+                            onClick = onToggleTemporaryChat,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(44.dp)
+                                .testTag("chat_temp_toggle_btn")
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.VisibilityOff,
                                 contentDescription = strings.temporaryChat,
-                                tint = if (isTemporaryChat) NexWarmGold else nexColors.textSecondary,
-                                modifier = Modifier.size(18.dp)
+                                tint = if (isTemporaryChat) accent else nexColors.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { showHistorySheet = true },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(44.dp)
+                                .testTag("chat_menu_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = strings.conversations,
+                                tint = nexColors.textPrimary,
+                                modifier = Modifier.size(21.dp)
                             )
                         }
                     }
 
-                    GlassCircleButton(
-                        onClick = { showHistorySheet = true },
-                        size = 44.dp,
-                        testTag = "chat_menu_btn"
+                    IconButton(
+                        onClick = onNewChat,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(48.dp)
+                            .testTag("chat_new_chat_btn")
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = strings.conversations,
+                            imageVector = Icons.Outlined.EditNote,
+                            contentDescription = strings.newChat,
                             tint = nexColors.textPrimary,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(26.dp)
                         )
                     }
                 }
@@ -378,8 +373,8 @@ fun ChatScreen(
             AnimatedVisibility(visible = isTemporaryChat) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = NexEmberOrange.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, NexEmberOrange.copy(alpha = 0.45f)),
+                    color = accent.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.40f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 18.dp, vertical = 2.dp)
@@ -393,7 +388,7 @@ fun ChatScreen(
                         Icon(
                             imageVector = Icons.Rounded.VisibilityOff,
                             contentDescription = null,
-                            tint = NexWarmGold,
+                            tint = accent,
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
@@ -408,8 +403,8 @@ fun ChatScreen(
             AnimatedVisibility(visible = !isTemporaryChat && !memorySavedNotice.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = NexWarmGold.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, NexWarmGold.copy(alpha = 0.42f)),
+                    color = accent.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.38f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 18.dp, vertical = 2.dp)
@@ -423,7 +418,7 @@ fun ChatScreen(
                         Icon(
                             imageVector = Icons.Rounded.Psychology,
                             contentDescription = null,
-                            tint = NexWarmGold,
+                            tint = accent,
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
@@ -449,89 +444,61 @@ fun ChatScreen(
                 }
             }
 
-            // Messages Feed
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                if (messages.isEmpty() && streamingText == null) {
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            // Default Welcome Assistant Bubble matching Reference Screen 3
-                            AssistantBubbleItem(
-                                messageId = "welcome",
-                                content = strings.welcomeChatMessage,
-                                providerId = activeProvider.id,
-                                modelId = activeModelId,
-                                generatedImagePath = "",
-                                isError = false,
-                                feedback = 0,
-                                isSpeaking = speakingMessageId == "welcome",
-                                isCopied = copiedMessageId == "welcome",
-                                onCopy = {
-                                    clipboard.setText(AnnotatedString(strings.welcomeChatMessage))
-                                    copiedMessageId = "welcome"
-                                },
-                                onLike = {},
-                                onDislike = {},
-                                onSpeak = { onSpeakToggle("welcome", strings.welcomeChatMessage) },
-                                onRegenerate = null,
-                                onBookmark = null,
-                                onImageClick = { zoomedImagePath = it }
-                            )
-
-                            // Quick starter prompts
-                            val starters = if (strings.isArabic) {
-                                listOf(
-                                    "صمم غرفة معيشة عصرية بألوان دافئة",
-                                    "اكتب كود Kotlin Clean Architecture",
-                                    "لخص أهم اتجاهات الذكاء الاصطناعي"
-                                )
-                            } else {
-                                listOf(
-                                    "Suggest interior colors and warm materials for a modern villa",
-                                    "Write a clean Kotlin Coroutines retry helper",
-                                    "Compare microservices vs modular monolith in a table"
-                                )
-                            }
-                            Column(
-                                modifier = Modifier.padding(start = 44.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                starters.forEach { starter ->
-                                    GlassCard(
-                                        onClick = { onQuickReply(starter) }, // <--- تم التعديل للإرسال المباشر
-                                        shape = RoundedCornerShape(16.dp),
-                                        fillColor = if (nexColors.isDark) Color(0x4D2A190E) else Color(0xD9FFFFFF),
-                                        borderColor = NexWarmGold.copy(alpha = 0.34f)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.AutoAwesome,
-                                                contentDescription = null,
-                                                tint = NexWarmGold,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Text(
-                                                text = starter,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = nexColors.textPrimary
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
+            // Empty State Hero (Reference Image 1) vs Active Messages Feed
+            if (messages.isEmpty() && streamingText == null) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp)
+                        .testTag("chat_empty_hero"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        ClonAiLogoMark(size = 86.dp, glowEnabled = true)
+                        Spacer(Modifier.height(10.dp))
+                        ClonAiWordmark(fontSize = 36.sp)
+                        Spacer(Modifier.height(22.dp))
+                        Text(
+                            text = strings.emptyHeroGreeting,
+                            fontFamily = PlayfairDisplayFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 33.sp,
+                            lineHeight = 40.sp,
+                            color = nexColors.textPrimary,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = strings.emptyHeroQuestion,
+                            fontFamily = PlayfairDisplayFontFamily,
+                            fontWeight = FontWeight.Normal,
+                            fontSize = 21.sp,
+                            lineHeight = 28.sp,
+                            color = nexColors.textSecondary,
+                            textAlign = TextAlign.Center
+                        )
                     }
-                } else {
+                }
+            } else {
+                val messageSpacing = if (nexColors.chatDensity == "compact") 10.dp else 16.dp
+                val latestAssistantMsg = remember(messages) {
+                    messages.lastOrNull { it.role != "user" && !it.isError }
+                }
+
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .widthIn(max = 760.dp)
+                        .align(Alignment.CenterHorizontally),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(messageSpacing)
+                ) {
                     items(messages, key = { it.id }) { msg ->
                         if (msg.role == "user") {
                             UserBubbleItem(
@@ -593,46 +560,62 @@ fun ChatScreen(
                                 onTransform = if (!isSending && !msg.isError) ({ mode -> onTransformResponse(msg, mode) }) else null,
                                 onOpenArtifact = { artifact -> activeArtifact = artifact }
                             )
+
+                            if (!isSending && streamingText == null && msg.id == latestAssistantMsg?.id) {
+                                val chipStartPadding = if (nexColors.showChatAvatars) 46.dp else 0.dp
+                                ReplyActionChips(
+                                    replyText = msg.content,
+                                    onPick = { prompt -> dispatchFollowUp(prompt) },
+                                    modifier = Modifier.padding(start = chipStartPadding, top = 8.dp)
+                                )
+                            }
                         }
                     }
 
                     if (streamingText != null) {
                         item(key = "streaming_bubble") {
+                            val streamFill = if (nexColors.isDark) {
+                                Brush.linearGradient(colors = listOf(Color(0xAA2E190D), Color(0x961D1008)))
+                            } else {
+                                Brush.linearGradient(colors = listOf(Color(0xF5FFFFFF), Color(0xEBFAF6F2)))
+                            }
+                            val streamBorder = Brush.linearGradient(
+                                colors = listOf(
+                                    accent.copy(alpha = 0.65f),
+                                    if (nexColors.isDark) Color.White.copy(alpha = 0.16f) else nexColors.glassBorderSubtle
+                                )
+                            )
+                            val streamCorner = if (nexColors.bubbleStyle == "sharp") 12.dp else 22.dp
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.Top,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                NexAiBotAvatar(size = 36.dp, isThinking = true)
+                                if (nexColors.showChatAvatars) {
+                                    NexAiBotAvatar(size = 36.dp, isThinking = true)
+                                }
                                 Surface(
                                     modifier = Modifier.weight(1f, fill = false),
-                                    shape = RoundedCornerShape(topStart = 6.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 22.dp),
+                                    shape = RoundedCornerShape(
+                                        topStart = 6.dp,
+                                        topEnd = streamCorner,
+                                        bottomStart = streamCorner,
+                                        bottomEnd = streamCorner
+                                    ),
                                     color = Color.Transparent,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        Brush.linearGradient(
-                                            colors = listOf(
-                                                NexWarmGold.copy(alpha = 0.65f),
-                                                Color.White.copy(alpha = 0.16f)
-                                            )
-                                        )
-                                    )
+                                    border = BorderStroke(1.dp, streamBorder)
                                 ) {
                                     Column(
                                         modifier = Modifier
-                                            .background(
-                                                Brush.linearGradient(
-                                                    colors = listOf(Color(0xAA2E190D), Color(0x961D1008))
-                                                )
-                                            )
+                                            .background(streamFill)
                                             .padding(14.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         if (streamingReasoning.isNotBlank()) {
                                             Surface(
                                                 shape = RoundedCornerShape(12.dp),
-                                                color = Color(0x38000000),
-                                                border = BorderStroke(0.8.dp, NexWarmGold.copy(alpha = 0.35f))
+                                                color = if (nexColors.isDark) Color(0x38000000) else Color(0x12000000),
+                                                border = BorderStroke(0.8.dp, accent.copy(alpha = 0.35f))
                                             ) {
                                                 Column(
                                                     modifier = Modifier.padding(10.dp),
@@ -645,13 +628,13 @@ fun ChatScreen(
                                                         Icon(
                                                             imageVector = Icons.Rounded.Psychology,
                                                             contentDescription = null,
-                                                            tint = NexWarmGold,
+                                                            tint = accent,
                                                             modifier = Modifier.size(14.dp)
                                                         )
                                                         Text(
                                                             text = strings.reasoningSteps,
                                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                            color = NexWarmGold
+                                                            color = accent
                                                         )
                                                     }
                                                     Text(
@@ -685,7 +668,7 @@ fun ChatScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 46.dp, top = 2.dp)
+                                    .padding(start = if (nexColors.showChatAvatars) 46.dp else 0.dp, top = 2.dp)
                                     .testTag("follow_ups_section"),
                                 verticalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
@@ -696,10 +679,10 @@ fun ChatScreen(
                                 )
                                 suggestedFollowUps.forEachIndexed { idx, suggestion ->
                                     GlassCard(
-                                        onClick = { onQuickReply(suggestion) }, // <--- تم التعديل للإرسال المباشر
+                                        onClick = { dispatchFollowUp(suggestion) },
                                         shape = RoundedCornerShape(14.dp),
                                         fillColor = if (nexColors.isDark) Color(0x4D2A190E) else Color(0xE6FFFFFF),
-                                        borderColor = NexWarmGold.copy(alpha = 0.36f),
+                                        borderColor = accent.copy(alpha = 0.36f),
                                         modifier = Modifier.testTag("follow_up_chip_$idx")
                                     ) {
                                         Row(
@@ -710,7 +693,7 @@ fun ChatScreen(
                                             Icon(
                                                 imageVector = Icons.Rounded.AutoAwesome,
                                                 contentDescription = null,
-                                                tint = NexWarmGold,
+                                                tint = accent,
                                                 modifier = Modifier.size(14.dp)
                                             )
                                             Text(
@@ -727,12 +710,13 @@ fun ChatScreen(
                 }
             }
 
-            // Bottom "Ask Smarter" Composer
+            // Bottom "Message Clon ai..." Composer Pill with '+' Popover & Inline Voice Recorder
             AskSmarterComposer(
                 text = composerText,
                 onTextChange = onComposerTextChange,
                 onSend = onSend,
-                onPlusClick = onNewChat,
+                onPlusClick = {},
+                onCameraClick = onCameraClick,
                 onAttachFileClick = onAttachFileClick,
                 onAttachImageClick = onAttachImageClick,
                 onToolsClick = onOpenModelSelector,
@@ -741,13 +725,27 @@ fun ChatScreen(
                 attachments = pendingAttachments,
                 onRemoveAttachment = onRemoveAttachment,
                 isListening = isListening,
+                isVoicePaused = isVoicePaused,
+                voiceElapsedSeconds = voiceElapsedSeconds,
+                voiceAmplitudeHistory = voiceAmplitudeHistory,
+                onCancelVoice = onCancelVoice,
+                onTogglePauseVoice = onTogglePauseVoice,
+                onSendVoice = onSendVoice,
                 isSending = isSending,
                 onStop = onStop,
                 isDeepThinking = isDeepThinking,
                 onToggleDeepThinking = onToggleDeepThinking,
                 isWebSearch = isWebSearch,
                 onToggleWebSearch = onToggleWebSearch,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                isCreateImageMode = isCreateImageMode,
+                onToggleCreateImageMode = onToggleCreateImageMode,
+                isAnalyzeCodeMode = isAnalyzeCodeMode,
+                onToggleAnalyzeCodeMode = onToggleAnalyzeCodeMode,
+                onOpenLiveVoice = onOpenLiveVoice,
+                modifier = Modifier
+                    .widthIn(max = 720.dp)
+                    .align(Alignment.CenterHorizontally)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             )
         }
     }
@@ -937,8 +935,8 @@ fun ChatScreen(
     renameTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            containerColor = Color(0xFF181412),
-            titleContentColor = Color.White,
+            containerColor = nexColors.glassElevated,
+            titleContentColor = nexColors.textPrimary,
             title = { Text(strings.rename) },
             text = {
                 OutlinedTextField(
@@ -953,12 +951,12 @@ fun ChatScreen(
                     onRenameConversation(target.id, renameInput)
                     renameTarget = null
                 }) {
-                    Text(strings.saveKey, color = NexWarmGold)
+                    Text(strings.saveKey, color = accent)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { renameTarget = null }) {
-                    Text(strings.back, color = Color.White)
+                    Text(strings.back, color = nexColors.textSecondary)
                 }
             }
         )
@@ -1022,7 +1020,13 @@ private fun UserBubbleItem(
 ) {
     val strings = LocalAppStrings.current
     val nexColors = LocalNexColors.current
-    val bubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 6.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
+    val bubbleCorner = if (nexColors.bubbleStyle == "sharp") 12.dp else 20.dp
+    val bubbleShape = RoundedCornerShape(
+        topStart = bubbleCorner,
+        topEnd = 6.dp,
+        bottomStart = bubbleCorner,
+        bottomEnd = bubbleCorner
+    )
     val fillBrush = if (nexColors.isDark) {
         Brush.linearGradient(colors = listOf(Color(0xAB4A2A17), Color(0x992D190D)))
     } else {
@@ -1030,9 +1034,9 @@ private fun UserBubbleItem(
     }
     val borderBrush = Brush.linearGradient(
         colors = listOf(
-            NexWarmGold.copy(alpha = 0.52f),
-            Color.White.copy(alpha = 0.24f),
-            NexEmberOrange.copy(alpha = 0.30f)
+            nexColors.warmAccent.copy(alpha = 0.52f),
+            Color.White.copy(alpha = if (nexColors.isDark) 0.24f else 0.65f),
+            nexColors.emberAccent.copy(alpha = 0.30f)
         )
     )
 
@@ -1056,13 +1060,13 @@ private fun UserBubbleItem(
                 if (attachmentSummary.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = Color(0x28FFFFFF),
-                        border = BorderStroke(0.8.dp, NexWarmGold.copy(alpha = 0.45f))
+                        color = if (nexColors.isDark) Color(0x28FFFFFF) else Color(0xCCFFFFFF),
+                        border = BorderStroke(0.8.dp, nexColors.warmAccent.copy(alpha = 0.45f))
                     ) {
                         Text(
                             text = "📎 $attachmentSummary",
                             style = MaterialTheme.typography.labelMedium,
-                            color = NexWarmGold,
+                            color = nexColors.warmAccent,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
@@ -1181,9 +1185,16 @@ private fun AssistantBubbleItem(
     var showReasoning by remember(messageId) { mutableStateOf(false) }
     LaunchedEffect(messageId) { visible = true }
 
-    val bubbleShape = RoundedCornerShape(topStart = 6.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 22.dp)
+    val bubbleCorner = if (nexColors.bubbleStyle == "sharp") 12.dp else 22.dp
+    val bubbleShape = RoundedCornerShape(
+        topStart = 6.dp,
+        topEnd = bubbleCorner,
+        bottomStart = bubbleCorner,
+        bottomEnd = bubbleCorner
+    )
     val bubbleBrush = when {
-        isError -> Brush.linearGradient(listOf(Color(0x884F1818), Color(0x66301010)))
+        isError && nexColors.isDark -> Brush.linearGradient(listOf(Color(0x884F1818), Color(0x66301010)))
+        isError -> Brush.linearGradient(listOf(Color(0xFFFDECEC), Color(0xFFFBE2E2)))
         nexColors.isDark -> Brush.linearGradient(listOf(Color(0xA62B190E), Color(0x94190F09)))
         else -> Brush.linearGradient(listOf(Color(0xF5FFFFFF), Color(0xEBFAF6F2)))
     }
@@ -1193,7 +1204,7 @@ private fun AssistantBubbleItem(
         } else {
             listOf(
                 Color.White.copy(alpha = if (nexColors.isDark) 0.36f else 0.75f),
-                NexWarmGold.copy(alpha = 0.30f),
+                nexColors.warmAccent.copy(alpha = 0.30f),
                 nexColors.glassBorderSubtle
             )
         }
@@ -1212,7 +1223,9 @@ private fun AssistantBubbleItem(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                NexAiBotAvatar(size = 36.dp)
+                if (nexColors.showChatAvatars) {
+                    NexAiBotAvatar(size = 36.dp)
+                }
 
                 Surface(
                     modifier = Modifier.weight(1f, fill = false),
